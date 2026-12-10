@@ -154,7 +154,7 @@ auto.create.topics.enable=false
         # Identity is verified before the first topic creation or worker write.
         run(['timeout', '-k', '5s', '30s', kafka + '/bin/kafka-topics.sh', '--bootstrap-server', f'127.0.0.1:{broker}', '--create', '--topic', 'synthetic-output', '--partitions', '1', '--replication-factor', '1'])
         run(['timeout', '-k', '5s', '30s', kafka + '/bin/kafka-topics.sh', '--bootstrap-server', f'127.0.0.1:{broker}', '--create', '--topic', 'factory-output', '--partitions', '1', '--replication-factor', '1'])
-        for topic in ('marker-data', 'marker-control', 'marker-filtered-data', 'marker-filtered-control'):
+        for topic in ('marker-data', 'marker-control', 'marker-filtered-data', 'marker-filtered-control', 'marker-data-filtered-data', 'marker-data-filtered-control'):
             run(['timeout', '-k', '5s', '30s', kafka + '/bin/kafka-topics.sh', '--bootstrap-server', f'127.0.0.1:{broker}', '--create', '--topic', topic, '--partitions', '1', '--replication-factor', '1'])
         worker_config = os.path.join(work, 'connect.properties')
         os.mkdir(os.path.join(work, 'plugins'))
@@ -162,6 +162,7 @@ auto.create.topics.enable=false
         run(['timeout', '-k', '5s', '30s', 'javac', '-cp', kafka + '/libs/*', '-d', os.path.join(work, 'plugins', 'synthetic'), os.path.join(root, 'tests/connect-eos/SyntheticSource.java')])
         run(['timeout', '-k', '5s', '30s', 'javac', '-cp', kafka + '/libs/*', '-d', os.path.join(work, 'plugins', 'synthetic'), os.path.join(root, 'tests/connect-eos/MarkerSource.java')])
         run(['timeout', '-k', '5s', '30s', 'javac', '-cp', kafka + '/libs/*', '-d', os.path.join(work, 'plugins', 'synthetic'), os.path.join(root, 'tests/connect-eos/DropEmptyMarker.java')])
+        run(['timeout', '-k', '5s', '30s', 'javac', '-cp', kafka + '/libs/*', '-d', os.path.join(work, 'plugins', 'synthetic'), os.path.join(root, 'tests/connect-eos/DropParentData.java')])
         # Use the separately resolved runtime graph and original Maven artifacts.
         # No SDK client is created; SLF4J remains worker-owned.
         plugin = os.path.join(work, 'plugins', 'factory')
@@ -359,6 +360,37 @@ plugin.path={work}/plugins
             if committed('marker-data') != [('full', 'full-0'), ('full', 'full-1'), ('child', 'child-0')]: raise AssertionError('Restarted marker data mismatch')
             if committed('marker-control') != [('empty', 'empty-complete'), ('full', 'full-complete')]: raise AssertionError('Restart duplicated markers')
             print('PASS: synthetic empty and nonempty completion markers, exact committed offsets, and restart reader-gated child; co-visible, not proof of atomicity.')
+
+            data_starts = os.path.join(work, 'data-filtered-starts')
+            data_name = 'marker-data-filtered'
+            request('/connectors', 'POST', {'name': data_name, 'config': {'connector.class': 'fixture.MarkerSource', 'tasks.max': '1', 'data.topic': 'marker-data-filtered-data', 'control.topic': 'marker-data-filtered-control', 'starts.file': data_starts, 'exactly.once.support': 'required', 'transforms': 'drop', 'transforms.drop.type': 'fixture.DropParentData'}}, timeout=60)
+            def data_offsets():
+                entries = committed('probe-connect-offsets')
+                return backing_latest(entries, data_name)
+            await_condition(lambda: data_offsets() == expected_parents, 'data-filtered parent backing offsets', seconds=60)
+            await_condition(lambda: rest_map(request('/connectors/' + data_name + '/offsets')) == expected_parents, 'data-filtered parent REST offsets', seconds=60)
+            before = data_offsets()
+            control = [('empty', 'empty-complete'), ('full', 'full-complete')]
+            parent_data = [('full', 'full-1')]
+            if before != expected_parents or committed('marker-data-filtered-control') != control or committed('marker-data-filtered-data') != parent_data:
+                raise AssertionError('Unexpected data-filtered pre-restart state: ' + repr(before))
+            print('DATA FILTER counterexample before restart:', repr(before), 'control:', repr(control), 'data:', repr(parent_data), flush=True)
+            request('/connectors/' + data_name + '/tasks/0/restart', 'POST', timeout=60)
+            def data_restarted():
+                try: lines = open(data_starts).read().splitlines()
+                except FileNotFoundError: return False
+                return lines if len(lines) >= 2 else False
+            starts = await_condition(data_restarted, 'data-filtered restart')
+            if starts != ['not-ready', 'ready']: raise AssertionError('Unexpected data-filtered starts: ' + repr(starts))
+            after_expected = {**expected_parents, 'child': {'kind': 'child', 'last': '0'}}
+            await_condition(lambda: data_offsets() == after_expected, 'data-filtered child backing offset', seconds=60)
+            await_condition(lambda: rest_map(request('/connectors/' + data_name + '/offsets')) == after_expected, 'data-filtered child REST offset', seconds=60)
+            after = data_offsets()
+            after_data = committed('marker-data-filtered-data')
+            after_control = committed('marker-data-filtered-control')
+            if after != after_expected or after_data != parent_data + [('child', 'child-0')] or after_control != control:
+                raise AssertionError('Unexpected data-filtered post-restart state: ' + repr((after, after_data, after_control)))
+            print('PASS COUNTEREXAMPLE: filtered full-0, markers passed, child admitted; after:', repr(after), 'control:', repr(after_control), 'data:', repr(after_data), flush=True)
 
             filtered_starts = os.path.join(work, 'filtered-starts')
             request('/connectors', 'POST', {'name': 'marker-filtered', 'config': {'connector.class': 'fixture.MarkerSource', 'tasks.max': '1', 'data.topic': 'marker-filtered-data', 'control.topic': 'marker-filtered-control', 'starts.file': filtered_starts, 'exactly.once.support': 'required', 'transforms': 'drop', 'transforms.drop.type': 'fixture.DropEmptyMarker'}}, timeout=60)

@@ -20,6 +20,8 @@ class ConnectRest:
                ('POST', '/connectors/factory/tasks/0/restart'),
                ('GET', '/connectors/marker/offsets'),
                ('POST', '/connectors/marker/tasks/0/restart'),
+               ('GET', '/connectors/marker-data-filtered/offsets'),
+               ('POST', '/connectors/marker-data-filtered/tasks/0/restart'),
                ('GET', '/connectors/marker-filtered/offsets'),
                ('POST', '/connectors/marker-filtered/tasks/0/restart')}
 

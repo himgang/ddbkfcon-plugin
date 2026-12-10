@@ -5,10 +5,10 @@ FULL = {'kind': 'complete', 'last': '1'}
 EMPTY = {'kind': 'complete', 'last': 'none'}
 
 
-def backing_latest(records):
+def backing_latest(records, connector=CONNECTOR):
     latest = {}
     for key, value in records:
-        if not isinstance(key, list) or not key or key[0] != CONNECTOR:
+        if not isinstance(key, list) or not key or key[0] != connector:
             continue
         if len(key) != 2 or not isinstance(key[1], dict) or set(key[1]) != {'shard'} or not isinstance(key[1]['shard'], str):
             raise AssertionError('Malformed filtered backing key: ' + repr(key))
