@@ -28,16 +28,24 @@ public class SyntheticSource extends SourceConnector {
         private volatile boolean stopped;
         private String topic;
         private Path limit;
+        private Path emits;
         private long next;
+        private final String instance = java.util.UUID.randomUUID().toString();
+        private long attempt;
         public String version() { return "1"; }
         public void start(Map<String, String> props) {
             topic = props.get("topic");
             limit = Path.of(props.get("limit.file"));
+            emits = props.containsKey("events.file") ? Path.of(props.get("limit.file") + ".emits") : null;
             Map<String, Object> offset = context.offsetStorageReader().offset(PARTITION);
             next = offset == null ? 0 : ((Number) offset.get("seq")).longValue() + 1;
             try {
                 Files.writeString(Path.of(props.get("limit.file") + ".starts"), next + "\n",
                         java.nio.file.StandardOpenOption.CREATE, java.nio.file.StandardOpenOption.APPEND);
+                if (emits != null) {
+                    Files.writeString(Path.of(props.get("limit.file") + ".start-events"), instance + ":" + next + "\n",
+                            java.nio.file.StandardOpenOption.CREATE, java.nio.file.StandardOpenOption.APPEND);
+                }
             } catch (java.io.IOException e) { throw new IllegalStateException(e); }
         }
         public List<SourceRecord> poll() throws InterruptedException {
@@ -46,8 +54,14 @@ public class SyntheticSource extends SourceConnector {
                     long max = Long.parseLong(Files.readString(limit).trim());
                     if (next < max) {
                         long seq = next++;
-                        return List.of(new SourceRecord(PARTITION, Map.of("seq", seq), topic, null,
-                                Schema.STRING_SCHEMA, Long.toString(seq), Schema.INT64_SCHEMA, seq));
+                        SourceRecord record = new SourceRecord(PARTITION, Map.of("seq", seq), topic, null,
+                                Schema.STRING_SCHEMA, Long.toString(seq), Schema.INT64_SCHEMA, seq);
+                        if (emits != null) {
+                            String id = instance + ":" + (++attempt);
+                            record.headers().addString("fixture-attempt", id);
+                            Files.writeString(emits, id + ":" + seq + "\n", java.nio.file.StandardOpenOption.CREATE, java.nio.file.StandardOpenOption.APPEND);
+                        }
+                        return List.of(record);
                     }
                 } catch (java.io.IOException e) { throw new IllegalStateException(e); }
                 Thread.sleep(100);

@@ -12,6 +12,7 @@ from connect_eos_rest import ConnectRest, await_factory_offset
 from connect_eos_policy import assert_policy_rejection, assert_safe_baseline
 from connect_eos_filtered import backing_latest, rest_map
 from connect_eos_dependencies import fixture_jars
+from connect_eos_attempts import assert_restart_attempts
 import re
 import shutil
 import signal
@@ -155,6 +156,7 @@ auto.create.topics.enable=false
         # Identity is verified before the first topic creation or worker write.
         run(['timeout', '-k', '5s', '30s', kafka + '/bin/kafka-topics.sh', '--bootstrap-server', f'127.0.0.1:{broker}', '--create', '--topic', 'synthetic-output', '--partitions', '1', '--replication-factor', '1'])
         run(['timeout', '-k', '5s', '30s', kafka + '/bin/kafka-topics.sh', '--bootstrap-server', f'127.0.0.1:{broker}', '--create', '--topic', 'factory-output', '--partitions', '1', '--replication-factor', '1'])
+        run(['timeout', '-k', '5s', '30s', kafka + '/bin/kafka-topics.sh', '--bootstrap-server', f'127.0.0.1:{broker}', '--create', '--topic', 'provider-output', '--partitions', '1', '--replication-factor', '1'])
         for topic in ('marker-data', 'marker-control', 'marker-filtered-data', 'marker-filtered-control', 'marker-data-filtered-data', 'marker-data-filtered-control'):
             run(['timeout', '-k', '5s', '30s', kafka + '/bin/kafka-topics.sh', '--bootstrap-server', f'127.0.0.1:{broker}', '--create', '--topic', topic, '--partitions', '1', '--replication-factor', '1'])
         worker_config = os.path.join(work, 'connect.properties')
@@ -165,6 +167,7 @@ auto.create.topics.enable=false
         run(['timeout', '-k', '5s', '30s', 'javac', '-cp', kafka + '/libs/*', '-d', os.path.join(work, 'plugins', 'synthetic'), os.path.join(root, 'tests/connect-eos/MarkerSource.java')])
         run(['timeout', '-k', '5s', '30s', 'javac', '-cp', kafka + '/libs/*', '-d', os.path.join(work, 'plugins', 'synthetic'), os.path.join(root, 'tests/connect-eos/DropEmptyMarker.java')])
         run(['timeout', '-k', '5s', '30s', 'javac', '-cp', kafka + '/libs/*', '-d', os.path.join(work, 'plugins', 'synthetic'), os.path.join(root, 'tests/connect-eos/DropParentData.java')])
+        run(['timeout', '-k', '5s', '30s', 'javac', '-cp', kafka + '/libs/*', '-d', os.path.join(work, 'plugins', 'synthetic'), os.path.join(root, 'tests/connect-eos/DropOne.java')])
         # Use the separately resolved runtime graph and original Maven artifacts.
         # No SDK client is created; SLF4J remains worker-owned.
         plugin = os.path.join(work, 'plugins', 'factory')
@@ -201,11 +204,14 @@ offset.flush.interval.ms=1000
 listeners=http://127.0.0.1:{rest}
 rest.advertised.host.name=127.0.0.1
 plugin.path={work}/plugins
+config.providers=file
+config.providers.file.class=org.apache.kafka.common.config.provider.FileConfigProvider
 """)
         rest_client = ConnectRest(rest)
         worker_log = os.path.join(work, 'worker.log')
         with open(worker_log, 'w') as output:
-            worker = spawn([kafka + '/bin/connect-distributed.sh', worker_config], stdout=output, stderr=subprocess.STDOUT)
+            worker_env = dict(os.environ, FIXTURE_POLICY_EVENTS=os.path.join(work, 'policy-events'), FIXTURE_TRANSFORM_EVENTS=os.path.join(work, 'transform-events'))
+            worker = spawn([kafka + '/bin/connect-distributed.sh', worker_config], stdout=output, stderr=subprocess.STDOUT, env=worker_env)
             ready = False
             for _ in range(120):
                 if exited(worker) or exited(child): break
@@ -261,6 +267,73 @@ plugin.path={work}/plugins
                     if request('/connectors/policy/config', timeout=60) != current:
                         raise AssertionError('unsafe update changed config')
             print('POLICY SAFE CONFIG UNCHANGED')
+            await_condition(lambda: 'start:policy:empty' in open(worker_env['FIXTURE_POLICY_EVENTS']).read().splitlines(), 'baseline policy start event')
+            provider_file = os.path.join(work, 'provider.properties')
+            provider_limit = os.path.join(work, 'provider-limit')
+            events_file = worker_env['FIXTURE_POLICY_EVENTS']
+            transform_file = worker_env['FIXTURE_TRANSFORM_EVENTS']
+            with open(provider_file, 'w') as f: f.write('transforms=\n')
+            os.chmod(provider_file, 0o600)
+            with open(provider_limit, 'w') as f: f.write('0')
+            provider_config = {'name': 'provider-policy', 'connector.class': 'fixture.PolicySource', 'tasks.max': '1', 'topic': 'provider-output', 'limit.file': provider_limit, 'events.file': events_file, 'exactly.once.support': 'required', 'config.action.reload': 'none', 'transforms': '${file:' + provider_file + ':transforms}', 'transforms.drop.type': 'fixture.DropOne'}
+            prior_events = open(events_file).read().splitlines()
+            result = request(validate_path, 'PUT', provider_config, timeout=60)
+            if result['error_count'] != 0: raise AssertionError('Provider initial validation failed: ' + repr(result))
+            request('/connectors', 'POST', {'name': 'provider-policy', 'config': provider_config}, timeout=60)
+            def provider_running():
+                status = request('/connectors/provider-policy/status')
+                return status['connector']['state'] == 'RUNNING' and len(status['tasks']) == 1 and status['tasks'][0]['state'] == 'RUNNING'
+            await_condition(provider_running, 'provider task running')
+            def provider_offset(n):
+                offsets = request('/connectors/provider-policy/offsets')['offsets']
+                return any(x.get('partition') == {'source': 'synthetic'} and x.get('offset') == {'seq': n} for x in offsets)
+            with open(provider_limit, 'w') as f: f.write('1')
+            await_condition(lambda: provider_offset(0), 'provider first offset')
+            baseline_config = request('/connectors/provider-policy/config')
+            if baseline_config != provider_config: raise AssertionError('provider saved config mismatch: ' + repr(baseline_config))
+            before_tasks = request('/connectors/provider-policy/tasks')
+            before_events = open(events_file).read().splitlines()
+            provider_events = before_events[len(prior_events):]
+            if not before_events[:len(prior_events)] == prior_events or provider_events.count('validate:provider-policy:empty') < 2 or [x for x in provider_events if x.startswith('start:')] != ['start:provider-policy:empty']:
+                raise AssertionError('unexpected baseline policy events: ' + repr(provider_events))
+            before_starts = open(provider_limit + '.starts').read().splitlines()
+            if before_starts != ['0']: raise AssertionError('unexpected task starts: ' + repr(before_starts))
+            before_start_events = open(provider_limit + '.start-events').read().splitlines()
+            if len(before_start_events) != 1: raise AssertionError('unexpected baseline task identities: ' + repr(before_start_events))
+            with open(provider_file, 'w') as f: f.write('transforms=drop\n')
+            request('/connectors/provider-policy/tasks/0/restart', 'POST', timeout=60)
+            def provider_restarted():
+                lines = open(provider_limit + '.starts').read().splitlines()
+                return lines if len(lines) >= 2 else False
+            starts = await_condition(provider_restarted, 'provider task restart')
+            if starts != ['0', '1']: raise AssertionError('unexpected provider restarts: ' + repr(starts))
+            await_condition(provider_running, 'provider restarted task running')
+            with open(provider_limit, 'w') as f: f.write('3')
+            await_condition(lambda: provider_offset(2), 'provider final offset')
+            after_config = request('/connectors/provider-policy/config')
+            after_tasks = request('/connectors/provider-policy/tasks')
+            after_events = open(events_file).read().splitlines()
+            if after_config != baseline_config: raise AssertionError('provider saved config changed')
+            if after_tasks != before_tasks: raise AssertionError('provider task REST config changed')
+            if after_events != before_events: raise AssertionError('policy was re-invoked: ' + repr(after_events))
+            provider_output = os.path.join(work, 'provider-output.txt')
+            with open(provider_output, 'w') as out:
+                run(['timeout', '-k', '5s', '30s', kafka + '/bin/kafka-console-consumer.sh', '--bootstrap-server', f'127.0.0.1:{broker}', '--topic', 'provider-output', '--from-beginning', '--timeout-ms', '3000', '--consumer-property', 'isolation.level=read_committed'], stdout=out)
+            values = [json.loads(line) for line in open(provider_output)]
+            emits = open(provider_limit + '.emits').read().splitlines()
+            final_starts = open(provider_limit + '.starts').read().splitlines()
+            start_events = open(provider_limit + '.start-events').read().splitlines()
+            final_events = open(events_file).read().splitlines()
+            transforms = open(transform_file).read().splitlines()
+            if final_events != before_events: raise AssertionError('late policy invocation: ' + repr(final_events))
+            if start_events[:1] != before_start_events: raise AssertionError('baseline task identity changed: ' + repr(start_events))
+            polls = assert_restart_attempts(start_events, emits, transforms)
+            print('PROVIDER task start events:', start_events, 'poll attempts:', emits, 'transform decisions:', transforms, 'final policy events:', final_events, flush=True)
+            print('PROVIDER observed saved config:', repr(after_config), 'task configs before/after:', repr(before_tasks), repr(after_tasks), 'policy events before/after:', repr(before_events), repr(after_events), 'task starts:', repr(starts), 'task emitted:', repr(emits), 'output:', repr(values), flush=True)
+            if final_starts != starts: raise AssertionError('additional task starts: ' + repr(final_starts))
+            if not polls or polls[0][2] != '0' or polls[-1][2] != '2' or '1' not in [p[2] for p in polls] or set(p[2] for p in polls) - {'0', '1', '2'}: raise AssertionError('unexpected task emissions: ' + repr(emits))
+            if values != [0, 2]: raise AssertionError('provider behavior differs from observed 3.9.1 counterexample: ' + repr(values))
+            print('COUNTEREXAMPLE: task-only restart activated changed provider transform without policy recheck', flush=True)
             request('/connectors', 'POST', {'name': 'synthetic', 'config': {'connector.class': 'fixture.SyntheticSource', 'tasks.max': '1', 'topic': 'synthetic-output', 'limit.file': limit, 'exactly.once.support': 'required'}}, timeout=60)
             def offset_is(n):
                 offsets = request('/connectors/synthetic/offsets')['offsets']
