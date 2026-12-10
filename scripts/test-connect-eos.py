@@ -13,6 +13,7 @@ from connect_eos_policy import assert_policy_rejection, assert_safe_baseline
 from connect_eos_filtered import backing_latest, rest_map
 from connect_eos_dependencies import fixture_jars
 from connect_eos_attempts import assert_restart_attempts
+from connect_eos_overlap import assert_overlap_evidence
 import re
 import shutil
 import signal
@@ -157,12 +158,13 @@ auto.create.topics.enable=false
         run(['timeout', '-k', '5s', '30s', kafka + '/bin/kafka-topics.sh', '--bootstrap-server', f'127.0.0.1:{broker}', '--create', '--topic', 'synthetic-output', '--partitions', '1', '--replication-factor', '1'])
         run(['timeout', '-k', '5s', '30s', kafka + '/bin/kafka-topics.sh', '--bootstrap-server', f'127.0.0.1:{broker}', '--create', '--topic', 'factory-output', '--partitions', '1', '--replication-factor', '1'])
         run(['timeout', '-k', '5s', '30s', kafka + '/bin/kafka-topics.sh', '--bootstrap-server', f'127.0.0.1:{broker}', '--create', '--topic', 'provider-output', '--partitions', '1', '--replication-factor', '1'])
-        for topic in ('marker-data', 'marker-control', 'marker-filtered-data', 'marker-filtered-control', 'marker-data-filtered-data', 'marker-data-filtered-control'):
+        for topic in ('overlap-output', 'marker-data', 'marker-control', 'marker-filtered-data', 'marker-filtered-control', 'marker-data-filtered-data', 'marker-data-filtered-control'):
             run(['timeout', '-k', '5s', '30s', kafka + '/bin/kafka-topics.sh', '--bootstrap-server', f'127.0.0.1:{broker}', '--create', '--topic', topic, '--partitions', '1', '--replication-factor', '1'])
         worker_config = os.path.join(work, 'connect.properties')
         os.mkdir(os.path.join(work, 'plugins'))
         os.mkdir(os.path.join(work, 'plugins', 'synthetic'))
         run(['timeout', '-k', '5s', '30s', 'javac', '-cp', kafka + '/libs/*', '-d', os.path.join(work, 'plugins', 'synthetic'), os.path.join(root, 'tests/connect-eos/SyntheticSource.java'), os.path.join(root, 'tests/connect-eos/PolicySource.java')])
+        run(['timeout', '-k', '5s', '30s', 'javac', '-cp', kafka + '/libs/*', '-d', os.path.join(work, 'plugins', 'synthetic'), os.path.join(root, 'tests/connect-eos/OverlapSource.java')])
         run(['timeout', '-k', '5s', '30s', 'java', '-cp', kafka + '/libs/*:' + os.path.join(work, 'plugins', 'synthetic'), 'fixture.PolicySource'])
         run(['timeout', '-k', '5s', '30s', 'javac', '-cp', kafka + '/libs/*', '-d', os.path.join(work, 'plugins', 'synthetic'), os.path.join(root, 'tests/connect-eos/MarkerSource.java')])
         run(['timeout', '-k', '5s', '30s', 'javac', '-cp', kafka + '/libs/*', '-d', os.path.join(work, 'plugins', 'synthetic'), os.path.join(root, 'tests/connect-eos/DropEmptyMarker.java')])
@@ -441,6 +443,35 @@ config.providers.file.class=org.apache.kafka.common.config.provider.FileConfigPr
                     run(['timeout', '-k', '5s', '30s', kafka + '/bin/kafka-console-consumer.sh', '--bootstrap-server', f'127.0.0.1:{broker}', '--topic', topic, '--from-beginning', '--timeout-ms', '2000', '--consumer-property', 'isolation.level=read_committed', '--property', 'print.key=true', '--property', 'key.separator=\t'], stdout=out)
                 with open(path) as f:
                     return [(json.loads(k), json.loads(v)) for k, v in (line.rstrip('\n').split('\t', 1) for line in f)]
+            barrier = os.path.join(work, 'overlap-barrier')
+            os.mkdir(barrier)
+            request('/connectors', 'POST', {'name': 'overlap', 'config': {'connector.class': 'fixture.OverlapSource', 'tasks.max': '2', 'topic': 'overlap-output', 'barrier.dir': barrier, 'exactly.once.support': 'required'}}, timeout=60)
+            def overlap_running():
+                status = request('/connectors/overlap/status')
+                return status if status['connector']['state'] == 'RUNNING' and len(status['tasks']) == 2 and {t['id'] for t in status['tasks']} == {0, 1} and all(t['state'] == 'RUNNING' for t in status['tasks']) else False
+            status = await_condition(overlap_running, 'two overlap tasks')
+            configs = request('/connectors/overlap/tasks')
+            if {(t['id']['task'], t['config']['fixture.task']) for t in configs} != {(0, '0'), (1, '1')} or len(configs) != 2:
+                raise AssertionError('Unexpected overlap task mapping: ' + repr(configs))
+            await_condition(lambda: all(os.path.exists(os.path.join(barrier, 'arrived-' + i)) for i in ('0', '1')), 'overlap barrier')
+            if [open(os.path.join(barrier, 'arrived-' + i)).read() for i in ('0', '1')] != ['{shard=same}'] * 2:
+                raise AssertionError('Different fixture partitions')
+            await_condition(lambda: any(e.get('partition') == {'shard': 'same'} and e.get('offset') == {'seq': 0} for e in request('/connectors/overlap/offsets')['offsets']), 'overlap offset')
+            def overlap_values():
+                observed = committed('overlap-output')
+                return observed if len(observed) >= 2 else False
+            values = await_condition(overlap_values, 'two committed overlap records', seconds=60)
+            offsets = [(k, v) for k, v in committed('probe-connect-offsets') if k[0] == 'overlap']
+            rest_offsets = request('/connectors/overlap/offsets')
+            status = await_condition(overlap_running, 'overlap tasks still running')
+            log_lines = [line for line in open(worker_log, errors='replace') if 'overlap' in line.lower() and any(x in line.lower() for x in ('restart', 'fenc', 'transaction', 'started'))]
+            print('OVERLAP status:', repr(status), 'task configs:', repr(configs), 'REST offsets:', repr(rest_offsets), 'backing:', repr(offsets), 'read_committed:', repr(values), 'worker restart/fencing logs:', repr(log_lines), flush=True)
+            if sorted(values) != [('same', 'task-0-seq-0'), ('same', 'task-1-seq-0')]:
+                raise AssertionError('Overlap observed different committed output: ' + repr(values))
+            assert_overlap_evidence(offsets, log_lines)
+            if set(os.listdir(barrier)) != {'start-0', 'start-1', 'arrived-0', 'arrived-1'} or open(barrier + '/start-0').read() == open(barrier + '/start-1').read():
+                raise AssertionError('Unexpected overlap task instances')
+            print('PASS: distinct task IDs co-visible on the same synthetic shard; not a general fencing guarantee.', flush=True)
             offsets = committed('probe-connect-offsets')
             marker_offsets = [(key, val) for key, val in offsets if key[0] == 'marker']
             for shard, value in expected_parents.items():
