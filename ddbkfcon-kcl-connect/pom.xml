@@ -4,7 +4,12 @@
   <artifactId>ddbkfcon-kcl-connect</artifactId>
   <properties><license.policy.root>${project.basedir}/..</license.policy.root></properties>
   <dependencies>
+    <dependency><groupId>org.testng</groupId><artifactId>testng</artifactId><scope>test</scope></dependency>
     <dependency><groupId>com.amazonaws</groupId><artifactId>dynamodb-streams-kinesis-adapter</artifactId><exclusions><exclusion><groupId>com.github.spotbugs</groupId><artifactId>spotbugs-annotations</artifactId></exclusion></exclusions></dependency>
     <dependency><groupId>software.amazon.kinesis</groupId><artifactId>amazon-kinesis-client</artifactId></dependency>
   </dependencies>
+  <build><plugins><plugin><groupId>org.apache.maven.plugins</groupId><artifactId>maven-surefire-plugin</artifactId><configuration>
+    <forkCount>1</forkCount><reuseForks>false</reuseForks>
+    <forkedProcessTimeoutInSeconds>45</forkedProcessTimeoutInSeconds><forkedProcessExitTimeoutInSeconds>5</forkedProcessExitTimeoutInSeconds>
+  </configuration></plugin></plugins></build>
 </project>
