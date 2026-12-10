@@ -1,0 +1,29 @@
+name: Maven CI
+on:
+  push:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '25'
+          cache: maven
+      - name: Build, test and generate/check license reports
+        run: mvn -B -ntp clean verify
+      - name: Test license policy
+        run: |
+          python3 scripts/test-license-unit.py
+          python3 scripts/test-license-policy.py
+      - name: Upload license reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: dependency-license-reports
+          path: '*/target/generated-sources/license/THIRD-PARTY.txt'
+          if-no-files-found: warn
