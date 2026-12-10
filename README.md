@@ -32,3 +32,10 @@ normalizes it only for a verified parentless, profile-free, dependency-free
 aggregator. The check is not a legal review of distributed artifacts.
 
 See [CONTRIBUTING.md](CONTRIBUTING.md), [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md), [LICENSE](LICENSE), and [NOTICE](NOTICE). Contributions require a Developer Certificate of Origin sign-off.
+
+## Local infrastructure smoke test
+
+A Docker Compose environment exercises Kafka Connect readiness and DynamoDB
+Local Streams, **not connector end-to-end behavior**. See
+[local testing](docs/testing.md) for prerequisites, commands, cleanup, and
+limitations.
