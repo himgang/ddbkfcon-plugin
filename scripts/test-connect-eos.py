@@ -9,6 +9,7 @@ import os
 import json
 import urllib.error
 from connect_eos_rest import ConnectRest, await_factory_offset
+from connect_eos_policy import assert_policy_rejection, assert_safe_baseline
 from connect_eos_filtered import backing_latest, rest_map
 from connect_eos_dependencies import fixture_jars
 import re
@@ -159,7 +160,8 @@ auto.create.topics.enable=false
         worker_config = os.path.join(work, 'connect.properties')
         os.mkdir(os.path.join(work, 'plugins'))
         os.mkdir(os.path.join(work, 'plugins', 'synthetic'))
-        run(['timeout', '-k', '5s', '30s', 'javac', '-cp', kafka + '/libs/*', '-d', os.path.join(work, 'plugins', 'synthetic'), os.path.join(root, 'tests/connect-eos/SyntheticSource.java')])
+        run(['timeout', '-k', '5s', '30s', 'javac', '-cp', kafka + '/libs/*', '-d', os.path.join(work, 'plugins', 'synthetic'), os.path.join(root, 'tests/connect-eos/SyntheticSource.java'), os.path.join(root, 'tests/connect-eos/PolicySource.java')])
+        run(['timeout', '-k', '5s', '30s', 'java', '-cp', kafka + '/libs/*:' + os.path.join(work, 'plugins', 'synthetic'), 'fixture.PolicySource'])
         run(['timeout', '-k', '5s', '30s', 'javac', '-cp', kafka + '/libs/*', '-d', os.path.join(work, 'plugins', 'synthetic'), os.path.join(root, 'tests/connect-eos/MarkerSource.java')])
         run(['timeout', '-k', '5s', '30s', 'javac', '-cp', kafka + '/libs/*', '-d', os.path.join(work, 'plugins', 'synthetic'), os.path.join(root, 'tests/connect-eos/DropEmptyMarker.java')])
         run(['timeout', '-k', '5s', '30s', 'javac', '-cp', kafka + '/libs/*', '-d', os.path.join(work, 'plugins', 'synthetic'), os.path.join(root, 'tests/connect-eos/DropParentData.java')])
@@ -232,6 +234,33 @@ plugin.path={work}/plugins
                     except (urllib.error.URLError, ValueError, KeyError) as e: error = e
                     time.sleep(.5)
                 raise RuntimeError(f'Timeout waiting for {label}: {error}')
+            policy_limit = os.path.join(work, 'policy-limit')
+            with open(policy_limit, 'w') as f: f.write('0')
+            safe = {'name': 'policy', 'connector.class': 'fixture.PolicySource', 'tasks.max': '1', 'topic': 'synthetic-output', 'limit.file': policy_limit, 'exactly.once.support': 'required'}
+            unsafe = [dict(safe, transforms='drop', **{'transforms.drop.type': 'fixture.DropParentData'}), dict(safe, **{'errors.tolerance': 'all'})]
+            validate_path = '/connector-plugins/fixture.PolicySource/config/validate'
+            valid = request(validate_path, 'PUT', safe, timeout=60)
+            if valid['error_count'] != 0: raise AssertionError('safe validation reported errors')
+            for cfg in unsafe:
+                result = request(validate_path, 'PUT', cfg, timeout=60)
+                expected = 'Transforms are forbidden' if 'transforms' in cfg else 'errors.tolerance=all is forbidden'
+                if result['error_count'] < 1 or expected not in json.dumps(result): raise AssertionError('unsafe validation did not report policy')
+                print('POLICY VALIDATION REJECTED:', result['error_count'])
+            for i, cfg in enumerate(unsafe):
+                bad_name = f'policy-bad-{i}'
+                bad = dict(cfg, name=bad_name)
+                expected = 'Transforms are forbidden' if 'transforms' in cfg else 'errors.tolerance=all is forbidden'
+                assert_policy_rejection(request, '/connectors', 'POST', {'name': bad_name, 'config': bad}, expected)
+            request('/connectors', 'POST', {'name': 'policy', 'config': safe}, timeout=60)
+            current = request('/connectors/policy/config', timeout=60)
+            assert_safe_baseline(safe, current)
+            for cfg in unsafe:
+                expected = 'Transforms are forbidden' if 'transforms' in cfg else 'errors.tolerance=all is forbidden'
+                for method in ('PUT', 'PATCH'):
+                    assert_policy_rejection(request, '/connectors/policy/config', method, cfg, expected, allow_unsupported=(method == 'PATCH'))
+                    if request('/connectors/policy/config', timeout=60) != current:
+                        raise AssertionError('unsafe update changed config')
+            print('POLICY SAFE CONFIG UNCHANGED')
             request('/connectors', 'POST', {'name': 'synthetic', 'config': {'connector.class': 'fixture.SyntheticSource', 'tasks.max': '1', 'topic': 'synthetic-output', 'limit.file': limit, 'exactly.once.support': 'required'}}, timeout=60)
             def offset_is(n):
                 offsets = request('/connectors/synthetic/offsets')['offsets']
