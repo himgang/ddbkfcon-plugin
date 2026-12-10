@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+  <modelVersion>4.0.0</modelVersion>
+  <groupId>org.example.ddbkfcon</groupId><artifactId>ddbkfcon-parent</artifactId><version>0.1.0-SNAPSHOT</version><packaging>pom</packaging>
+  <licenses><license><name>Apache License, Version 2.0</name><url>https://www.apache.org/licenses/LICENSE-2.0.txt</url><distribution>repo</distribution></license></licenses>
+  <modules><module>ddbkfcon-kcl-connect</module><module>ddbkfcon-connector</module></modules>
+  <properties><maven.compiler.release>25</maven.compiler.release><project.build.sourceEncoding>UTF-8</project.build.sourceEncoding><project.build.outputTimestamp>2024-01-01T00:00:00Z</project.build.outputTimestamp><adapter.version>2.6.0</adapter.version><kcl.version>3.5.1</kcl.version><kafka.version>3.9.1</kafka.version><license.policy.root>${maven.multiModuleProjectDirectory}</license.policy.root><license.policy.reactor>${maven.multiModuleProjectDirectory}</license.policy.reactor></properties>
+  <dependencyManagement><dependencies>
+    <dependency><groupId>com.amazonaws</groupId><artifactId>dynamodb-streams-kinesis-adapter</artifactId><version>${adapter.version}</version></dependency>
+    <dependency><groupId>software.amazon.kinesis</groupId><artifactId>amazon-kinesis-client</artifactId><version>${kcl.version}</version></dependency>
+    <dependency><groupId>org.apache.kafka</groupId><artifactId>connect-api</artifactId><version>${kafka.version}</version></dependency>
+  </dependencies></dependencyManagement>
+  <build><plugins>
+    <plugin><groupId>org.apache.maven.plugins</groupId><artifactId>maven-dependency-plugin</artifactId><version>3.7.0</version><executions><execution><id>license-dependency-tree</id><phase>validate</phase><goals><goal>tree</goal></goals><configuration><outputType>json</outputType><outputFile>${project.build.directory}/license-dependency-tree.json</outputFile></configuration></execution></executions></plugin>
+    <plugin><groupId>org.apache.maven.plugins</groupId><artifactId>maven-antrun-plugin</artifactId><version>3.1.0</version><executions><execution><id>strict-license-policy</id><phase>validate</phase><goals><goal>run</goal></goals><configuration><target><available file="${license.policy.root}/LICENSE" property="project.license.present"/><available file="${license.policy.root}/NOTICE" property="project.notice.present"/><fail unless="project.license.present" message="Project LICENSE is missing"/><fail unless="project.notice.present" message="Project NOTICE is missing"/><exec executable="python3" failonerror="true"><arg value="${license.policy.root}/scripts/check-license-policy.py"/><arg value="${project.build.directory}/license-dependency-tree.json"/><arg value="${settings.localRepository}"/><arg value="${license.policy.reactor}"/><arg value="${project.basedir}/pom.xml"/></exec></target></configuration></execution></executions></plugin>
+    <plugin><groupId>org.apache.maven.plugins</groupId><artifactId>maven-resources-plugin</artifactId><version>3.3.1</version><executions><execution><id>project-legal-files</id><phase>process-resources</phase><goals><goal>copy-resources</goal></goals><configuration><outputDirectory>${project.build.outputDirectory}/META-INF</outputDirectory><resources><resource><directory>${license.policy.root}</directory><filtering>false</filtering><includes><include>LICENSE</include><include>NOTICE</include></includes></resource></resources></configuration></execution></executions></plugin>
+    <plugin><groupId>org.apache.maven.plugins</groupId><artifactId>maven-compiler-plugin</artifactId><version>3.14.1</version></plugin>
+    <plugin><groupId>org.apache.maven.plugins</groupId><artifactId>maven-surefire-plugin</artifactId><version>3.5.2</version></plugin>
+    <plugin><groupId>org.codehaus.mojo</groupId><artifactId>license-maven-plugin</artifactId><version>2.7.1</version><executions><execution><id>license-report-and-check</id><phase>verify</phase><goals><goal>add-third-party</goal></goals></execution></executions><configuration>
+      <failOnMissing>true</failOnMissing><failOnBlacklist>true</failOnBlacklist><force>true</force>
+      <includedLicenses>Apache 2|Apache 2.0|Apache License, Version 2.0|The Apache License, Version 2.0|The Apache Software License, Version 2.0|Apache License 2.0|Apache-2.0|BSD 2-Clause License|BSD-3-Clause|Go License|MIT-0|The MIT License (MIT)|MIT License|The MIT License|MIT|Public Domain</includedLicenses>
+      <licenseMerges><licenseMerge>Apache License, Version 2.0|The Apache Software License, Version 2.0|Apache-2.0|Apache License 2.0</licenseMerge></licenseMerges>
+    </configuration></plugin>
+  </plugins></build>
+</project>
