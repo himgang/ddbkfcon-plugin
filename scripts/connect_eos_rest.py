@@ -13,7 +13,10 @@ class ConnectRest:
     ALLOWED = {('GET', '/'), ('POST', '/connectors'),
                ('GET', '/connectors/synthetic/offsets'),
                ('GET', '/connectors/synthetic/status'),
-               ('POST', '/connectors/synthetic/tasks/0/restart')}
+               ('POST', '/connectors/synthetic/tasks/0/restart'),
+               ('GET', '/connectors/factory/offsets'),
+               ('GET', '/connectors/factory/status'),
+               ('POST', '/connectors/factory/tasks/0/restart')}
 
     def __init__(self, port):
         if type(port) is not int or not 1 <= port <= 65535:
@@ -21,7 +24,7 @@ class ConnectRest:
         self.base = f'http://127.0.0.1:{port}'
         self.opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
 
-    def request(self, path, method='GET', data=None, timeout=5):
+    def request(self, path, method='GET', data=None, timeout=5, raw=False):
         if (method, path) not in self.ALLOWED:
             raise ValueError('REST method/path not permitted')
         if not 0 < timeout <= 60:
@@ -31,4 +34,4 @@ class ConnectRest:
                                      headers={'Content-Type': 'application/json'})
         with self.opener.open(req, timeout=timeout) as response:
             body = response.read()
-            return json.loads(body) if body else None
+            return body if raw else (json.loads(body) if body else None)

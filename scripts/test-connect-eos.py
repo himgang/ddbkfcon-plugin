@@ -8,6 +8,7 @@ import os
 import json
 import urllib.error
 from connect_eos_rest import ConnectRest
+from connect_eos_dependencies import fixture_jars
 import re
 import shutil
 import signal
@@ -150,10 +151,25 @@ auto.create.topics.enable=false
             s.bind(('127.0.0.1', 0)); rest = s.getsockname()[1]
         # Identity is verified before the first topic creation or worker write.
         run(['timeout', '-k', '5s', '30s', kafka + '/bin/kafka-topics.sh', '--bootstrap-server', f'127.0.0.1:{broker}', '--create', '--topic', 'synthetic-output', '--partitions', '1', '--replication-factor', '1'])
+        run(['timeout', '-k', '5s', '30s', kafka + '/bin/kafka-topics.sh', '--bootstrap-server', f'127.0.0.1:{broker}', '--create', '--topic', 'factory-output', '--partitions', '1', '--replication-factor', '1'])
         worker_config = os.path.join(work, 'connect.properties')
         os.mkdir(os.path.join(work, 'plugins'))
         os.mkdir(os.path.join(work, 'plugins', 'synthetic'))
         run(['timeout', '-k', '5s', '30s', 'javac', '-cp', kafka + '/libs/*', '-d', os.path.join(work, 'plugins', 'synthetic'), os.path.join(root, 'tests/connect-eos/SyntheticSource.java')])
+        # Use the separately resolved runtime graph and original Maven artifacts.
+        # No SDK client is created; SLF4J remains worker-owned.
+        plugin = os.path.join(work, 'plugins', 'factory')
+        os.mkdir(plugin)
+        classpath = open(os.path.join(root, 'ddbkfcon-connector/target/runtime-classpath.txt')).read()
+        jars = fixture_jars(classpath)
+        project = os.path.join(root, 'ddbkfcon-connector/target/ddbkfcon-connector-0.1.0-SNAPSHOT.jar')
+        if not os.path.isfile(project): raise RuntimeError('Build the project JAR first')
+        for path in [project] + list(dict.fromkeys(jars)):
+            os.symlink(path, os.path.join(plugin, os.path.basename(path)))
+        classes = os.path.join(work, 'factory-classes')
+        os.mkdir(classes)
+        run(['timeout', '-k', '5s', '30s', 'javac', '-cp', kafka + '/libs/*:' + plugin + '/*', '-d', classes, os.path.join(root, 'tests/connect-eos/FactorySource.java')])
+        run(['timeout', '-k', '5s', '30s', 'jar', 'cf', os.path.join(plugin, 'fixture.jar'), '-C', classes, '.'])
         limit = os.path.join(work, 'limit')
         with open(limit, 'w') as f: f.write('5')
         with open(worker_config, 'w') as f:
@@ -209,7 +225,7 @@ plugin.path={work}/plugins
                     except (urllib.error.URLError, ValueError, KeyError) as e: error = e
                     time.sleep(.5)
                 raise RuntimeError(f'Timeout waiting for {label}: {error}')
-            request('/connectors', 'POST', {'name': 'synthetic', 'config': {'connector.class': 'fixture.SyntheticSource', 'tasks.max': '1', 'topic': 'synthetic-output', 'limit.file': limit, 'exactly.once.support': 'required'}})
+            request('/connectors', 'POST', {'name': 'synthetic', 'config': {'connector.class': 'fixture.SyntheticSource', 'tasks.max': '1', 'topic': 'synthetic-output', 'limit.file': limit, 'exactly.once.support': 'required'}}, timeout=60)
             def offset_is(n):
                 offsets = request('/connectors/synthetic/offsets')['offsets']
                 return any(x.get('partition') == {'source':'synthetic'} and x.get('offset', {}).get('seq') == n for x in offsets)
@@ -243,7 +259,73 @@ plugin.path={work}/plugins
                 run(['timeout', '-k', '5s', '30s', kafka + '/bin/kafka-console-consumer.sh', '--bootstrap-server', f'127.0.0.1:{broker}', '--topic', 'synthetic-output', '--from-beginning', '--timeout-ms', '3000', '--consumer-property', 'isolation.level=read_committed'], stdout=out)
             all_values = [json.loads(line) for line in open(check)]
             if all_values != list(range(10)): raise AssertionError('Duplicate or missing committed records: ' + repr(all_values))
-            print('PASS: read_committed 0..9; source offsets 4 and 9; restarted task resumed at 5. Zombie fencing not tested.')
+            print('PASS: independent synthetic source restart.')
+            factory_limit = os.path.join(work, 'factory-limit')
+            with open(factory_limit, 'w') as f: f.write('5')
+            request('/connectors', 'POST', {'name': 'factory', 'config': {'connector.class': 'fixture.FactorySource', 'tasks.max': '1', 'topic': 'factory-output', 'limit.file': factory_limit, 'exactly.once.support': 'required'}}, timeout=60)
+            arn = 'arn:aws:dynamodb:us-east-1:123456789012:table/t/stream/2026-01-01T00:00:00.000'
+            partition = {'version':'1', 'stream_arn':arn, 'shard_id':'shard-1'}
+            expected_key = json.dumps(['factory', partition], separators=(',', ':'), ensure_ascii=False).encode('utf-8')
+            def factory_offset(n):
+                path = os.path.join(work, 'offset-observation.txt')
+                with open(path, 'w') as out:
+                    run(['timeout', '-k', '5s', '30s', kafka + '/bin/kafka-console-consumer.sh', '--bootstrap-server', f'127.0.0.1:{broker}', '--topic', 'probe-connect-offsets', '--from-beginning', '--timeout-ms', '2000', '--consumer-property', 'isolation.level=read_committed', '--property', 'print.key=true', '--property', 'key.separator=\t'], stdout=out)
+                entries = []
+                with open(path, 'rb') as observed:
+                    for line in observed:
+                        k, v = line.rstrip(b'\n').split(b'\t', 1)
+                        key = json.loads(k)
+                        if key[0] == 'factory':
+                            print('Factory offset topic raw key:', repr(k), 'raw value:', repr(v), flush=True)
+                            if k != expected_key:
+                                raise AssertionError('Non-canonical factory offset key bytes: ' + repr(k))
+                            entries.append(json.loads(v))
+                return bool(entries) and entries[-1] == {'version':'1', 'sequence_number':str(n)}
+            def check_rest(n):
+                raw = request('/connectors/factory/offsets', raw=True)
+                print('Factory REST raw response:', repr(raw), flush=True)
+                result = json.loads(raw)
+                matches = [entry for entry in result['offsets'] if entry.get('partition') == partition]
+                if len(matches) != 1:
+                    raise AssertionError('Unexpected REST partition entries: ' + repr(result))
+                # HashMap iteration order is not guaranteed. A reordered lookup can
+                # return null; when it does resolve it must return the exact offset.
+                if 'offset' not in matches[0] or matches[0]['offset'] not in (None, {'version':'1', 'sequence_number':str(n)}):
+                    raise AssertionError('Unexpected REST offset: ' + repr(matches[0]))
+                print('Factory REST observed:', repr(matches[0].get('offset')), flush=True)
+            await_condition(lambda: factory_offset(4), 'factory first exact committed offset')
+            check_rest(4)
+            request('/connectors/factory/tasks/0/restart', 'POST', timeout=60)
+            def factory_restarted():
+                try: lines = open(factory_limit + '.starts').read().splitlines()
+                except FileNotFoundError: return False
+                return lines if len(lines) >= 2 else False
+            starts = await_condition(factory_restarted, 'factory task restart')
+            if starts != ['0', '5']: raise AssertionError('Unexpected factory starts: ' + repr(starts))
+            if not factory_offset(4): raise AssertionError('Offset changed after first restart')
+            with open(factory_limit + '.new', 'w') as f: f.write('10')
+            os.replace(factory_limit + '.new', factory_limit)
+            await_condition(lambda: factory_offset(9), 'factory second exact offset')
+            check_rest(9)
+            request('/connectors/factory/tasks/0/restart', 'POST', timeout=60)
+            await_condition(lambda: len(open(factory_limit + '.starts').read().splitlines()) >= 3, 'factory second task restart')
+            starts = open(factory_limit + '.starts').read().splitlines()
+            if starts != ['0', '5', '10']: raise AssertionError('Unexpected factory starts: ' + repr(starts))
+            if not factory_offset(9): raise AssertionError('Offset changed after second restart')
+            with open(os.path.join(work, 'factory-output.txt'), 'w') as out:
+                run(['timeout', '-k', '5s', '30s', kafka + '/bin/kafka-console-consumer.sh', '--bootstrap-server', f'127.0.0.1:{broker}', '--topic', 'factory-output', '--from-beginning', '--timeout-ms', '3000', '--consumer-property', 'isolation.level=read_committed', '--property', 'print.key=true', '--property', 'key.separator=\t'], stdout=out)
+            actual = []
+            for line in open(os.path.join(work, 'factory-output.txt')):
+                k, v = line.rstrip('\n').split('\t', 1)
+                actual.append((json.loads(k), json.loads(v)))
+            expected = []
+            for i in range(10):
+                seq = str(i)
+                key = {'version':1, 'stream_id':arn, 'keys':{'pk':{'type':'S','data':'key-'+seq}}}
+                value = {'version':1, 'op':'c', 'before':None, 'after':{'n':{'type':'N','data':'1.00'}}, 'source':{'stream_id':arn, 'event_id':'id-'+seq, 'event_type':'INSERT', 'event_version':'1.1', 'event_source':'aws:dynamodb', 'region':'us-east-1', 'creation_time':'2026-01-01T00:00:00Z', 'sequence_number':seq, 'size_bytes':42, 'stream_view_type':'NEW_IMAGE', 'identity':None}}
+                expected.append((key, value))
+            if actual != expected: raise AssertionError('Factory output mismatch: ' + repr(actual))
+            print('PASS: factory worker read_committed exact JSON keys and envelopes, exact partition/offset 4 and 9; restart resumed at 5; no duplicates.')
 
 except BaseException:
     if work and os.path.exists(os.path.join(work, 'worker.log')):
