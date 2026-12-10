@@ -4,14 +4,20 @@ import java.nio.ByteBuffer;
 import java.net.NetworkInterface;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.ExecutionException;
 import org.apache.kafka.clients.admin.Admin;
 import org.apache.kafka.clients.consumer.KafkaConsumer;
 import org.apache.kafka.clients.producer.KafkaProducer;
 import org.apache.kafka.clients.producer.ProducerRecord;
+import org.apache.kafka.common.errors.ProducerFencedException;
+import org.apache.kafka.common.TopicPartition;
 import org.apache.kafka.common.serialization.ByteArrayDeserializer;
 import org.apache.kafka.common.serialization.ByteArraySerializer;
 import org.apache.kafka.connect.json.JsonConverter;
@@ -95,6 +101,75 @@ public class KafkaOffsetBrokerIT {
                     tx.send(new ProducerRecord<>(topic, keyBytes, new byte[]{3})).get(15, TimeUnit.SECONDS);
                     tx.commitTransaction();
                     assertEquals(store.get(List.of(key)).get(15, TimeUnit.SECONDS).get(key), ByteBuffer.wrap(new byte[]{3}), "committed offset must become visible");
+                }
+
+                // Replacement with the same transactional ID fences the old producer.
+                byte[] fencedKeyBytes = converter.fromConnectData(topic, null, List.of("connector", Map.of("shard", "fenced")));
+                ByteBuffer fencedKey = ByteBuffer.wrap(fencedKeyBytes);
+                Map<String, Object> replacementProps = new java.util.HashMap<>(producerProps);
+                replacementProps.put("transactional.id", "fence-it-" + UUID.randomUUID());
+                try (KafkaProducer<byte[], byte[]> old = new KafkaProducer<>(replacementProps);
+                     KafkaProducer<byte[], byte[]> replacement = new KafkaProducer<>(replacementProps)) {
+                    old.initTransactions();
+                    old.beginTransaction();
+                    old.send(new ProducerRecord<>(topic, fencedKeyBytes, new byte[]{4})).get(15, TimeUnit.SECONDS);
+                    replacement.initTransactions();
+                    expectThrows(ProducerFencedException.class, old::commitTransaction);
+                    try {
+                        old.send(new ProducerRecord<>(topic, fencedKeyBytes, new byte[]{8})).get(15, TimeUnit.SECONDS);
+                        fail("fenced producer must not send");
+                    } catch (ProducerFencedException expected) {
+                        // send can fail synchronously
+                    } catch (ExecutionException expected) {
+                        assertTrue(expected.getCause() instanceof ProducerFencedException,
+                                "send future must fail with ProducerFencedException: " + expected.getCause());
+                    }
+                    byte[] replacementKeyBytes = converter.fromConnectData(topic, null, List.of("connector", Map.of("shard", "replacement")));
+                    ByteBuffer replacementKey = ByteBuffer.wrap(replacementKeyBytes);
+                    replacement.beginTransaction();
+                    replacement.send(new ProducerRecord<>(topic, replacementKeyBytes, new byte[]{5})).get(15, TimeUnit.SECONDS);
+                    replacement.commitTransaction();
+                    Map<ByteBuffer, ByteBuffer> visible = store.get(List.of(fencedKey, replacementKey)).get(15, TimeUnit.SECONDS);
+                    assertNull(visible.get(fencedKey), "fenced in-flight write must remain invisible");
+                    assertEquals(visible.get(replacementKey), ByteBuffer.wrap(new byte[]{5}), "replacement commit must be visible");
+                }
+
+                // Different IDs model reassignment to a different task ID, not Connect ownership.
+                byte[] sharedBytes = converter.fromConnectData(topic, null, List.of("connector", Map.of("shard", "shared")));
+                Map<String, Object> aProps = new java.util.HashMap<>(producerProps);
+                Map<String, Object> bProps = new java.util.HashMap<>(producerProps);
+                aProps.put("transactional.id", "task-a-" + UUID.randomUUID());
+                bProps.put("transactional.id", "task-b-" + UUID.randomUUID());
+                try (KafkaProducer<byte[], byte[]> a = new KafkaProducer<>(aProps);
+                     KafkaProducer<byte[], byte[]> b = new KafkaProducer<>(bProps)) {
+                    a.initTransactions();
+                    a.beginTransaction();
+                    a.send(new ProducerRecord<>(topic, sharedBytes, new byte[]{6})).get(15, TimeUnit.SECONDS);
+                    b.initTransactions();
+                    b.beginTransaction();
+                    b.send(new ProducerRecord<>(topic, sharedBytes, new byte[]{7})).get(15, TimeUnit.SECONDS);
+                    b.commitTransaction();
+                    a.commitTransaction();
+                    // The backing store is a latest-value cache; inspect the committed log instead.
+                    KafkaConsumer<byte[], byte[]> reader = new KafkaConsumer<>(consumerProps);
+                    try {
+                        TopicPartition partition = new TopicPartition(topic, 0);
+                        reader.assign(List.of(partition));
+                        reader.seekToBeginning(List.of(partition));
+                        List<ByteBuffer> values = new ArrayList<>();
+                        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(15);
+                        while (values.size() < 2 && System.nanoTime() < deadline) {
+                            reader.poll(Duration.ofMillis(250)).forEach(record -> {
+                                if (Arrays.equals(record.key(), sharedBytes)) {
+                                    values.add(ByteBuffer.wrap(record.value()));
+                                }
+                            });
+                        }
+                        assertEquals(values, List.of(ByteBuffer.wrap(new byte[]{6}), ByteBuffer.wrap(new byte[]{7})),
+                                "both same-key writes must be visible in the read_committed log");
+                    } finally {
+                        reader.close(Duration.ofSeconds(15));
+                    }
                 }
             } finally { if (configured) store.stop(); }
         }
