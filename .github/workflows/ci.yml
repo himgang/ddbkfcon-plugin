@@ -20,6 +20,7 @@ jobs:
         run: |
           python3 scripts/test-license-unit.py
           python3 scripts/test-license-policy.py
+          python3 scripts/test-aws-sdk-alignment.py
       - name: Upload license reports
         if: always()
         uses: actions/upload-artifact@v4
