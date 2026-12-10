@@ -153,10 +153,13 @@ auto.create.topics.enable=false
         # Identity is verified before the first topic creation or worker write.
         run(['timeout', '-k', '5s', '30s', kafka + '/bin/kafka-topics.sh', '--bootstrap-server', f'127.0.0.1:{broker}', '--create', '--topic', 'synthetic-output', '--partitions', '1', '--replication-factor', '1'])
         run(['timeout', '-k', '5s', '30s', kafka + '/bin/kafka-topics.sh', '--bootstrap-server', f'127.0.0.1:{broker}', '--create', '--topic', 'factory-output', '--partitions', '1', '--replication-factor', '1'])
+        for topic in ('marker-data', 'marker-control'):
+            run(['timeout', '-k', '5s', '30s', kafka + '/bin/kafka-topics.sh', '--bootstrap-server', f'127.0.0.1:{broker}', '--create', '--topic', topic, '--partitions', '1', '--replication-factor', '1'])
         worker_config = os.path.join(work, 'connect.properties')
         os.mkdir(os.path.join(work, 'plugins'))
         os.mkdir(os.path.join(work, 'plugins', 'synthetic'))
         run(['timeout', '-k', '5s', '30s', 'javac', '-cp', kafka + '/libs/*', '-d', os.path.join(work, 'plugins', 'synthetic'), os.path.join(root, 'tests/connect-eos/SyntheticSource.java')])
+        run(['timeout', '-k', '5s', '30s', 'javac', '-cp', kafka + '/libs/*', '-d', os.path.join(work, 'plugins', 'synthetic'), os.path.join(root, 'tests/connect-eos/MarkerSource.java')])
         # Use the separately resolved runtime graph and original Maven artifacts.
         # No SDK client is created; SLF4J remains worker-owned.
         plugin = os.path.join(work, 'plugins', 'factory')
@@ -318,6 +321,42 @@ plugin.path={work}/plugins
                 expected.append((key, value))
             if actual != expected: raise AssertionError('Factory output mismatch: ' + repr(actual))
             print('PASS: factory worker read_committed exact JSON keys and envelopes, exact partition/offset 4 and 9; restart resumed at 5; no duplicates.')
+
+            starts_file = os.path.join(work, 'marker-starts')
+            request('/connectors', 'POST', {'name': 'marker', 'config': {'connector.class': 'fixture.MarkerSource', 'tasks.max': '1', 'data.topic': 'marker-data', 'control.topic': 'marker-control', 'starts.file': starts_file, 'exactly.once.support': 'required'}}, timeout=60)
+            expected_parents = {'empty': {'kind': 'complete', 'last': 'none'}, 'full': {'kind': 'complete', 'last': '1'}}
+            def marker_rest():
+                entries = request('/connectors/marker/offsets')['offsets']
+                actual = {e['partition']['shard']: e.get('offset') for e in entries}
+                return all(actual.get(k) == v for k, v in expected_parents.items())
+            await_condition(marker_rest, 'non-null exact marker REST offsets')
+            def committed(topic):
+                path = os.path.join(work, topic + '-read.txt')
+                with open(path, 'w') as out:
+                    run(['timeout', '-k', '5s', '30s', kafka + '/bin/kafka-console-consumer.sh', '--bootstrap-server', f'127.0.0.1:{broker}', '--topic', topic, '--from-beginning', '--timeout-ms', '2000', '--consumer-property', 'isolation.level=read_committed', '--property', 'print.key=true', '--property', 'key.separator=\t'], stdout=out)
+                with open(path) as f:
+                    return [(json.loads(k), json.loads(v)) for k, v in (line.rstrip('\n').split('\t', 1) for line in f)]
+            offsets = committed('probe-connect-offsets')
+            marker_offsets = [(key, val) for key, val in offsets if key[0] == 'marker']
+            for shard, value in expected_parents.items():
+                versions = [v for k, v in marker_offsets if k == ['marker', {'shard': shard}]]
+                if not versions or versions[-1] != value: raise AssertionError('Marker backing offset mismatch: ' + repr(marker_offsets))
+            if committed('marker-control') != [('empty', 'empty-complete'), ('full', 'full-complete')]: raise AssertionError('Control marker mismatch')
+            if committed('marker-data') != [('full', 'full-0'), ('full', 'full-1')]: raise AssertionError('Parent data mismatch or premature child')
+            request('/connectors/marker/tasks/0/restart', 'POST', timeout=60)
+            def marker_restarted():
+                try: lines = open(starts_file).read().splitlines()
+                except FileNotFoundError: return False
+                return lines if len(lines) >= 2 else False
+            starts = await_condition(marker_restarted, 'marker task restart')
+            if starts != ['not-ready', 'ready']: raise AssertionError('Unexpected marker starts: ' + repr(starts))
+            def child_rest():
+                entries = request('/connectors/marker/offsets')['offsets']
+                return any(e.get('partition') == {'shard': 'child'} and e.get('offset') == {'kind': 'child', 'last': '0'} for e in entries)
+            await_condition(child_rest, 'child committed offset')
+            if committed('marker-data') != [('full', 'full-0'), ('full', 'full-1'), ('child', 'child-0')]: raise AssertionError('Restarted marker data mismatch')
+            if committed('marker-control') != [('empty', 'empty-complete'), ('full', 'full-complete')]: raise AssertionError('Restart duplicated markers')
+            print('PASS: synthetic empty and nonempty completion markers, exact committed offsets, and restart reader-gated child; co-visible, not proof of atomicity.')
 
 except BaseException:
     if work and os.path.exists(os.path.join(work, 'worker.log')):

@@ -17,7 +17,9 @@ class ConnectRest:
                ('POST', '/connectors/synthetic/tasks/0/restart'),
                ('GET', '/connectors/factory/offsets'),
                ('GET', '/connectors/factory/status'),
-               ('POST', '/connectors/factory/tasks/0/restart')}
+               ('POST', '/connectors/factory/tasks/0/restart'),
+               ('GET', '/connectors/marker/offsets'),
+               ('POST', '/connectors/marker/tasks/0/restart')}
 
     def __init__(self, port):
         if type(port) is not int or not 1 <= port <= 65535:
