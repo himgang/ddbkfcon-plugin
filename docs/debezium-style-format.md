@@ -7,6 +7,31 @@ does not create a `SourceRecord`, assign a topic, partition, source offset, or
 checkpoint, or wire itself into the runtime. Checkpoint safety remains unresolved.
 No snapshot or tombstone events are produced.
 
+## Provisional SourceRecord assembly
+
+`ConnectSourceRecordFactory.create(topic, streamArn, shardId, sdkRecord)` is a
+pure, unwired assembly operation. It first validates the SDK record through
+`StreamEventConverter`, then uses the exact same caller-supplied stream ARN in
+both formatted fields and the source partition. The SDK record does not contain
+the stream ARN or shard ID: callers must establish their correct association
+with the record. The factory checks only that both identifiers are nonblank; it
+does not validate ARN syntax or prove identity. It derives the required,
+nonblank opaque sequence number from the SDK record, without normalization.
+
+The returned SourceRecord has the requested Kafka topic (1–249 ASCII letters,
+digits, period, underscore or hyphen, excluding `.` and `..`), null Kafka
+partition, null Connect timestamp, null key and value schemas, and the v1
+schemaless key and value described below. Even when creation time is available,
+the Connect timestamp is null; the original instant remains in the value's
+`source.creation_time`. Its immutable, iteration-ordered source partition is
+`{"version":"1","stream_arn":<exact ARN>,"shard_id":<exact shard>}` and
+its immutable, iteration-ordered source offset is
+`{"version":"1","sequence_number":<exact sequence>}`. These are Connect
+position maps, not fields serialized by JsonConverter into the record key/value.
+A REMOVE produces exactly one non-null delete envelope, not a tombstone. The
+factory has no checkpoint, delivery, restart or exactly-once guarantee; the
+runtime remains fail-closed pending checkpoint safety.
+
 ## Contract
 
 Both key and value are schemaless Kafka Connect values: call a converter with
