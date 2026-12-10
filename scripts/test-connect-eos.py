@@ -9,6 +9,7 @@ import os
 import json
 import urllib.error
 from connect_eos_rest import ConnectRest, await_factory_offset
+from connect_eos_filtered import backing_latest, rest_map
 from connect_eos_dependencies import fixture_jars
 import re
 import shutil
@@ -153,13 +154,14 @@ auto.create.topics.enable=false
         # Identity is verified before the first topic creation or worker write.
         run(['timeout', '-k', '5s', '30s', kafka + '/bin/kafka-topics.sh', '--bootstrap-server', f'127.0.0.1:{broker}', '--create', '--topic', 'synthetic-output', '--partitions', '1', '--replication-factor', '1'])
         run(['timeout', '-k', '5s', '30s', kafka + '/bin/kafka-topics.sh', '--bootstrap-server', f'127.0.0.1:{broker}', '--create', '--topic', 'factory-output', '--partitions', '1', '--replication-factor', '1'])
-        for topic in ('marker-data', 'marker-control'):
+        for topic in ('marker-data', 'marker-control', 'marker-filtered-data', 'marker-filtered-control'):
             run(['timeout', '-k', '5s', '30s', kafka + '/bin/kafka-topics.sh', '--bootstrap-server', f'127.0.0.1:{broker}', '--create', '--topic', topic, '--partitions', '1', '--replication-factor', '1'])
         worker_config = os.path.join(work, 'connect.properties')
         os.mkdir(os.path.join(work, 'plugins'))
         os.mkdir(os.path.join(work, 'plugins', 'synthetic'))
         run(['timeout', '-k', '5s', '30s', 'javac', '-cp', kafka + '/libs/*', '-d', os.path.join(work, 'plugins', 'synthetic'), os.path.join(root, 'tests/connect-eos/SyntheticSource.java')])
         run(['timeout', '-k', '5s', '30s', 'javac', '-cp', kafka + '/libs/*', '-d', os.path.join(work, 'plugins', 'synthetic'), os.path.join(root, 'tests/connect-eos/MarkerSource.java')])
+        run(['timeout', '-k', '5s', '30s', 'javac', '-cp', kafka + '/libs/*', '-d', os.path.join(work, 'plugins', 'synthetic'), os.path.join(root, 'tests/connect-eos/DropEmptyMarker.java')])
         # Use the separately resolved runtime graph and original Maven artifacts.
         # No SDK client is created; SLF4J remains worker-owned.
         plugin = os.path.join(work, 'plugins', 'factory')
@@ -357,6 +359,62 @@ plugin.path={work}/plugins
             if committed('marker-data') != [('full', 'full-0'), ('full', 'full-1'), ('child', 'child-0')]: raise AssertionError('Restarted marker data mismatch')
             if committed('marker-control') != [('empty', 'empty-complete'), ('full', 'full-complete')]: raise AssertionError('Restart duplicated markers')
             print('PASS: synthetic empty and nonempty completion markers, exact committed offsets, and restart reader-gated child; co-visible, not proof of atomicity.')
+
+            filtered_starts = os.path.join(work, 'filtered-starts')
+            request('/connectors', 'POST', {'name': 'marker-filtered', 'config': {'connector.class': 'fixture.MarkerSource', 'tasks.max': '1', 'data.topic': 'marker-filtered-data', 'control.topic': 'marker-filtered-control', 'starts.file': filtered_starts, 'exactly.once.support': 'required', 'transforms': 'drop', 'transforms.drop.type': 'fixture.DropEmptyMarker'}}, timeout=60)
+            expected_filtered = {'full': expected_parents['full']}
+            def filtered_backing_ready():
+                latest = backing_latest(committed('probe-connect-offsets'))
+                if 'empty' in latest:
+                    raise AssertionError('COUNTEREXAMPLE: filtered empty completion is durable before restart: ' + repr(latest))
+                if set(latest) - {'full'} or ('full' in latest and latest['full'] != expected_filtered['full']):
+                    raise AssertionError('Unexpected filtered backing offsets before restart: ' + repr(latest))
+                return latest if latest == expected_filtered else False
+            filtered_backing = await_condition(filtered_backing_ready, 'filtered backing full completion', seconds=45)
+            def filtered_rest_ready():
+                actual = rest_map(request('/connectors/marker-filtered/offsets'))
+                if set(actual) - {'full'} or ('full' in actual and actual['full'] not in (None, expected_filtered['full'])):
+                    raise AssertionError('Unexpected filtered REST offsets before restart: ' + repr(actual))
+                return actual if actual == filtered_backing else False
+            filtered_rest = await_condition(filtered_rest_ready, 'exact filtered REST offsets', seconds=45)
+            # Re-read after REST convergence: backing topic is authoritative.
+            latest_before_restart = backing_latest(committed('probe-connect-offsets'))
+            if 'empty' in latest_before_restart:
+                raise AssertionError('COUNTEREXAMPLE: filtered empty completion became durable before restart: ' + repr(latest_before_restart))
+            if latest_before_restart != expected_filtered:
+                raise AssertionError('Filtered backing offsets changed before restart: ' + repr(latest_before_restart))
+            print('FILTERED exact backing and REST offsets before restart:', repr(filtered_backing), repr(filtered_rest), flush=True)
+            before_control = committed('marker-filtered-control')
+            before_data = committed('marker-filtered-data')
+            print('FILTERED control before restart:', repr(before_control), 'data:', repr(before_data), flush=True)
+            if before_control != [('full', 'full-complete')] or before_data != [('full', 'full-0'), ('full', 'full-1')]: raise AssertionError('Unexpected filtered initial output')
+            request('/connectors/marker-filtered/tasks/0/restart', 'POST', timeout=60)
+            def filtered_restarted():
+                try: lines = open(filtered_starts).read().splitlines()
+                except FileNotFoundError: return False
+                return lines if len(lines) >= 2 else False
+            starts = await_condition(filtered_restarted, 'filtered task restart')
+            print('FILTERED starts:', repr(starts), flush=True)
+            if starts == ['not-ready', 'ready']:
+                await_condition(lambda: any(e.get('partition') == {'shard': 'child'} and e.get('offset') == {'kind': 'child', 'last': '0'} for e in request('/connectors/marker-filtered/offsets')['offsets']), 'filtered child committed')
+            else:
+                time.sleep(5)
+            after_control = committed('marker-filtered-control')
+            after_data = committed('marker-filtered-data')
+            after_offsets = [(key, val) for key, val in committed('probe-connect-offsets') if key[0] == 'marker-filtered']
+            print('FILTERED control after restart:', repr(after_control), 'data:', repr(after_data), 'backing:', repr(after_offsets), flush=True)
+            if after_control != [('full', 'full-complete')]: raise AssertionError('Filtered control output changed')
+            if starts == ['not-ready', 'ready'] and after_data == [('full', 'full-0'), ('full', 'full-1'), ('child', 'child-0')]:
+                latest = backing_latest(after_offsets)
+                if latest != {**expected_parents, 'child': {'kind': 'child', 'last': '0'}}:
+                    raise AssertionError('Counterexample offsets not durable: ' + repr(after_offsets))
+                raise AssertionError('COUNTEREXAMPLE: child admitted although empty completion marker was filtered; backing=' + repr(latest))
+            elif starts == ['not-ready', 'not-ready'] and after_data == before_data:
+                latest = backing_latest(after_offsets)
+                if latest != expected_filtered:
+                    raise AssertionError('Unexpected durable filtered offsets: ' + repr(after_offsets))
+                print('PASS: no child admitted during bounded observation after filtered marker.', flush=True)
+            else: raise AssertionError('Unexpected filtered restart outcome')
 
 except BaseException:
     if work and os.path.exists(os.path.join(work, 'worker.log')):
