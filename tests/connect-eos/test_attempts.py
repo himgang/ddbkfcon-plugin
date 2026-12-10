@@ -17,6 +17,16 @@ class AttemptCorrelationTest(unittest.TestCase):
     def test_distinct_restart_and_duplicate_poll(self):
         assert_restart_attempts(self.starts, self.polls, self.decisions)
 
+    def test_old_poll_after_replacement_does_not_require_global_order(self):
+        polls = [self.polls[0], self.polls[2], self.polls[3], self.polls[1]]
+        assert_restart_attempts(self.starts, polls, self.decisions)
+        with self.assertRaises(AssertionError):
+            assert_restart_attempts(self.starts, polls, self.decisions + [self.a + ':2:1:drop'])
+
+    def test_unexpected_poll_value_rejected(self):
+        with self.assertRaises(AssertionError):
+            assert_restart_attempts(self.starts, self.polls + [self.a + ':3:3'], self.decisions)
+
     def test_original_decision_is_rejected_even_if_poll_matches(self):
         with self.assertRaises(AssertionError):
             assert_restart_attempts(self.starts, self.polls, [self.a + ':2:1:drop', self.b + ':2:2:pass'])

@@ -19,6 +19,8 @@ def assert_restart_attempts(start_events, emits, transforms):
             raise ValueError('duplicate poll attempt')
         if any(instance not in (original, restarted) or not attempt.isdecimal() or int(attempt) < 1 for instance, attempt, _ in polls):
             raise ValueError('unknown task or invalid attempt')
+        if any(value not in ('0', '1', '2') for _, _, value in polls):
+            raise ValueError('unexpected poll value')
         if not any(instance == original and value == '0' for instance, _, value in polls):
             raise ValueError('original task did not poll 0')
         if any(instance != restarted or poll_ids.get(instance + ':' + attempt) != value or decision != ('drop' if value == '1' else 'pass') for instance, attempt, value, decision in decisions):

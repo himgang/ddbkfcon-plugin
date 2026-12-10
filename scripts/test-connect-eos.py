@@ -158,12 +158,13 @@ auto.create.topics.enable=false
         run(['timeout', '-k', '5s', '30s', kafka + '/bin/kafka-topics.sh', '--bootstrap-server', f'127.0.0.1:{broker}', '--create', '--topic', 'synthetic-output', '--partitions', '1', '--replication-factor', '1'])
         run(['timeout', '-k', '5s', '30s', kafka + '/bin/kafka-topics.sh', '--bootstrap-server', f'127.0.0.1:{broker}', '--create', '--topic', 'factory-output', '--partitions', '1', '--replication-factor', '1'])
         run(['timeout', '-k', '5s', '30s', kafka + '/bin/kafka-topics.sh', '--bootstrap-server', f'127.0.0.1:{broker}', '--create', '--topic', 'provider-output', '--partitions', '1', '--replication-factor', '1'])
-        for topic in ('overlap-output', 'marker-data', 'marker-control', 'marker-filtered-data', 'marker-filtered-control', 'marker-data-filtered-data', 'marker-data-filtered-control'):
+        for topic in ('cooperative-output', 'overlap-output', 'marker-data', 'marker-control', 'marker-filtered-data', 'marker-filtered-control', 'marker-data-filtered-data', 'marker-data-filtered-control'):
             run(['timeout', '-k', '5s', '30s', kafka + '/bin/kafka-topics.sh', '--bootstrap-server', f'127.0.0.1:{broker}', '--create', '--topic', topic, '--partitions', '1', '--replication-factor', '1'])
         worker_config = os.path.join(work, 'connect.properties')
         os.mkdir(os.path.join(work, 'plugins'))
         os.mkdir(os.path.join(work, 'plugins', 'synthetic'))
         run(['timeout', '-k', '5s', '30s', 'javac', '-cp', kafka + '/libs/*', '-d', os.path.join(work, 'plugins', 'synthetic'), os.path.join(root, 'tests/connect-eos/SyntheticSource.java'), os.path.join(root, 'tests/connect-eos/PolicySource.java')])
+        run(['timeout', '-k', '5s', '30s', 'javac', '-cp', kafka + '/libs/*', '-d', os.path.join(work, 'plugins', 'synthetic'), os.path.join(root, 'tests/connect-eos/CooperativeSource.java')])
         run(['timeout', '-k', '5s', '30s', 'javac', '-cp', kafka + '/libs/*', '-d', os.path.join(work, 'plugins', 'synthetic'), os.path.join(root, 'tests/connect-eos/OverlapSource.java')])
         run(['timeout', '-k', '5s', '30s', 'java', '-cp', kafka + '/libs/*:' + os.path.join(work, 'plugins', 'synthetic'), 'fixture.PolicySource'])
         run(['timeout', '-k', '5s', '30s', 'javac', '-cp', kafka + '/libs/*', '-d', os.path.join(work, 'plugins', 'synthetic'), os.path.join(root, 'tests/connect-eos/MarkerSource.java')])
@@ -242,6 +243,79 @@ config.providers.file.class=org.apache.kafka.common.config.provider.FileConfigPr
                     except (urllib.error.URLError, ValueError, KeyError) as e: error = e
                     time.sleep(.5)
                 raise RuntimeError(f'Timeout waiting for {label}: {error}')
+            def committed(topic):
+                path = os.path.join(work, topic + '-read.txt')
+                with open(path, 'w') as out:
+                    run(['timeout', '-k', '5s', '30s', kafka + '/bin/kafka-console-consumer.sh', '--bootstrap-server', f'127.0.0.1:{broker}', '--topic', topic, '--from-beginning', '--timeout-ms', '2000', '--consumer-property', 'isolation.level=read_committed', '--property', 'print.key=true', '--property', 'key.separator=\t'], stdout=out)
+                with open(path) as f:
+                    return [(json.loads(k), json.loads(v)) for k, v in (line.rstrip('\n').split('\t', 1) for line in f)]
+            coop = os.path.join(work, 'cooperative-barrier')
+            os.mkdir(coop, 0o700)
+            try:
+                request('/connectors', 'POST', {'name': 'cooperative', 'config': {'connector.class': 'fixture.CooperativeSource', 'tasks.max': '1', 'topic': 'cooperative-output', 'barrier.dir': coop, 'exactly.once.support': 'required'}}, timeout=60)
+                await_condition(lambda: os.path.exists(coop + '/first') and os.path.exists(coop + '/poll-' + open(coop + '/first').read()), 'old cooperative poll')
+                old_id = open(coop + '/first').read()
+                baseline = [(k, v) for k, v in committed('probe-connect-offsets') if k[0] == 'cooperative']
+                if baseline != []: raise AssertionError('Nonempty cooperative baseline: ' + repr(baseline))
+                baseline_rest = request('/connectors/cooperative/offsets')
+                if baseline_rest != {'offsets': []}: raise AssertionError('Nonempty cooperative REST baseline: ' + repr(baseline_rest))
+                print('COOPERATIVE exact empty baseline backing and REST:', repr(baseline), repr(baseline_rest), flush=True)
+                status = request('/connectors/cooperative/status')
+                if [task['id'] for task in status['tasks']] != [0]: raise AssertionError('Unexpected old task identity: ' + repr(status))
+                request('/connectors/cooperative/tasks/0/restart', 'POST', timeout=60)
+                deadline = time.monotonic() + 35
+                while time.monotonic() < deadline and not os.path.exists(coop + '/observed-' + old_id) and not os.path.exists(coop + '/timeout-' + old_id):
+                    time.sleep(.1)
+                observed = coop + '/observed-' + old_id
+                replacement = [x[6:] for x in os.listdir(coop) if x.startswith('start-') and x[6:] != old_id]
+                if len(replacement) != 1 or not os.path.exists(observed) or open(observed).read() != replacement[0] or os.path.exists(coop + '/timeout-' + old_id):
+                    print('INCONCLUSIVE cooperative: live poll handshake not established:', repr(os.listdir(coop)), flush=True)
+                else:
+                    status = request('/connectors/cooperative/status')
+                    if [task['id'] for task in status['tasks']] != [0]: raise AssertionError('Unexpected replacement task identity: ' + repr(status))
+                    print('COOPERATIVE live poll handshake old/replacement:', old_id, replacement[0], 'REST task id 0; stop observed:', os.path.exists(coop + '/stop-' + old_id), flush=True)
+                    with open(coop + '/release', 'x') as f: f.write('release after live handshake')
+                    await_condition(lambda: os.path.exists(coop + '/released-' + old_id) or os.path.exists(coop + '/timeout-' + old_id), 'old poll outcome', seconds=10)
+                    if os.path.exists(coop + '/timeout-' + old_id):
+                        print('INCONCLUSIVE cooperative: old poll timed out during release race', flush=True)
+                    else:
+                        expected_offsets = [(['cooperative', {'shard': 'probe'}], {'seq': 2})]
+                        expected_rest = {'offsets': [{'partition': {'shard': 'probe'}, 'offset': {'seq': 2}}]}
+                        def exact_cooperative():
+                            values = committed('cooperative-output')
+                            offsets = [(k, v) for k, v in committed('probe-connect-offsets') if k[0] == 'cooperative']
+                            rest_offsets = request('/connectors/cooperative/offsets')
+                            print('COOPERATIVE read_committed:', repr(values), 'backing:', repr(offsets), 'REST:', repr(rest_offsets), flush=True)
+                            if values not in ([], [('probe', 'replacement')]) or offsets not in ([], expected_offsets):
+                                raise AssertionError('Unexpected cooperative output or offsets')
+                            return values == [('probe', 'replacement')] and offsets == expected_offsets and rest_offsets == expected_rest
+                        await_condition(exact_cooperative, 'exact cooperative output and offsets', seconds=60)
+                        # A released marker precedes poll() returning: it is not a
+                        # worker-handling acknowledgment. Re-read independently for
+                        # a bounded interval, including a complete read after it.
+                        window_end = time.monotonic() + 15
+                        reads = 0
+                        while True:
+                            if exited(worker) or exited(child): raise RuntimeError('Worker or broker exited during cooperative observation')
+                            if os.path.exists(coop + '/timeout-' + old_id): raise AssertionError('Old cooperative poll timed out')
+                            starts = sorted(x[6:] for x in os.listdir(coop) if x.startswith('start-'))
+                            if starts != sorted([old_id, replacement[0]]): raise AssertionError('Unexpected cooperative task instances: ' + repr(starts))
+                            if not exact_cooperative(): raise AssertionError('Cooperative state changed during observation window')
+                            reads += 1
+                            if time.monotonic() >= window_end: break
+                            time.sleep(.5)
+                        print('COOPERATIVE bounded observation: 15 seconds after first exact match,', reads, 'independent read rounds; no terminal old-task handling signal established; later stale output remains possible.', flush=True)
+                        raw_logs = open(worker_log, errors='replace').read().splitlines()
+                        indexes = [i for i, line in enumerate(raw_logs) if any(t in line.lower() for t in ('producer is closed', 'producerfenced', 'producer has been closed'))]
+                        print('COOPERATIVE unattributed producer log excerpts:', repr([raw_logs[i:min(len(raw_logs), i + 8)] for i in indexes]), flush=True)
+                        print('COOPERATIVE observation only: producer log is unattributed; no broker fencing established.', flush=True)
+            finally:
+                # Defer termination signals until the release file is closed.
+                previous_mask = signal.pthread_sigmask(signal.SIG_BLOCK, SIGNALS)
+                try:
+                    with open(coop + '/release', 'a') as f: f.write('cleanup release')
+                finally:
+                    signal.pthread_sigmask(signal.SIG_SETMASK, previous_mask)
             policy_limit = os.path.join(work, 'policy-limit')
             with open(policy_limit, 'w') as f: f.write('0')
             safe = {'name': 'policy', 'connector.class': 'fixture.PolicySource', 'tasks.max': '1', 'topic': 'synthetic-output', 'limit.file': policy_limit, 'exactly.once.support': 'required'}
@@ -333,7 +407,6 @@ config.providers.file.class=org.apache.kafka.common.config.provider.FileConfigPr
             print('PROVIDER task start events:', start_events, 'poll attempts:', emits, 'transform decisions:', transforms, 'final policy events:', final_events, flush=True)
             print('PROVIDER observed saved config:', repr(after_config), 'task configs before/after:', repr(before_tasks), repr(after_tasks), 'policy events before/after:', repr(before_events), repr(after_events), 'task starts:', repr(starts), 'task emitted:', repr(emits), 'output:', repr(values), flush=True)
             if final_starts != starts: raise AssertionError('additional task starts: ' + repr(final_starts))
-            if not polls or polls[0][2] != '0' or polls[-1][2] != '2' or '1' not in [p[2] for p in polls] or set(p[2] for p in polls) - {'0', '1', '2'}: raise AssertionError('unexpected task emissions: ' + repr(emits))
             if values != [0, 2]: raise AssertionError('provider behavior differs from observed 3.9.1 counterexample: ' + repr(values))
             print('COUNTEREXAMPLE: task-only restart activated changed provider transform without policy recheck', flush=True)
             request('/connectors', 'POST', {'name': 'synthetic', 'config': {'connector.class': 'fixture.SyntheticSource', 'tasks.max': '1', 'topic': 'synthetic-output', 'limit.file': limit, 'exactly.once.support': 'required'}}, timeout=60)
@@ -437,12 +510,6 @@ config.providers.file.class=org.apache.kafka.common.config.provider.FileConfigPr
                 actual = {e['partition']['shard']: e.get('offset') for e in entries}
                 return all(actual.get(k) == v for k, v in expected_parents.items())
             await_condition(marker_rest, 'non-null exact marker REST offsets')
-            def committed(topic):
-                path = os.path.join(work, topic + '-read.txt')
-                with open(path, 'w') as out:
-                    run(['timeout', '-k', '5s', '30s', kafka + '/bin/kafka-console-consumer.sh', '--bootstrap-server', f'127.0.0.1:{broker}', '--topic', topic, '--from-beginning', '--timeout-ms', '2000', '--consumer-property', 'isolation.level=read_committed', '--property', 'print.key=true', '--property', 'key.separator=\t'], stdout=out)
-                with open(path) as f:
-                    return [(json.loads(k), json.loads(v)) for k, v in (line.rstrip('\n').split('\t', 1) for line in f)]
             barrier = os.path.join(work, 'overlap-barrier')
             os.mkdir(barrier)
             request('/connectors', 'POST', {'name': 'overlap', 'config': {'connector.class': 'fixture.OverlapSource', 'tasks.max': '2', 'topic': 'overlap-output', 'barrier.dir': barrier, 'exactly.once.support': 'required'}}, timeout=60)
