@@ -24,6 +24,12 @@ The following reflects AWS documentation reviewed on 2026-12-10, not an immutabl
 
 The script supplies chosen responses and errors; it is not an AWS emulator and does not establish that the service produces those sequences, how the SDK retries or wraps errors, or that a successful callback is a durable checkpoint. The tests do not establish stable topology, actual iterator lifetime, retention safety, pagination bounds, end-to-end ordering, fencing or delivery guarantees. The abstract lifecycle model above remains separate and its multi-parent shape is not asserted to match the Streams API.
 
+## Single-page decoder
+
+`StreamsPageDecoder` is an independently testable, pure mapper over SDK v2 response models, not a client or consumer. It checks a response ARN when present against the required expected ARN, validates shard IDs and sequence ranges, preserves parent and open/closed state, and returns immutable page lists and continuation values. It rejects an immediately repeated DescribeStream continuation; longer cycles are the caller's responsibility. The SDK normalizes omitted lists to empty; `shardsPresent` and `recordsPresent` preserve the distinction, so callers must not infer an explicitly empty response from an omitted list. The API documents Shards as optional. `identityVerified` only means the response ARN was present and matched the requested ARN; a missing ARN remains unverified. Raw `streamStatus` is preserved, including unknown values, and does not establish readiness. A null or empty DescribeStream continuation is terminal; a nonempty whitespace-only token is rejected. A nonempty terminal GetRecords page retains all records, and an empty page with an iterator remains continuable. Closed state or a null iterator is not evidence of durable completion.
+
+The caller owns cross-page identity and pagination consistency, cycle detection beyond one token, retries, retention, concurrency, ownership and checkpointing. A traversal is not a safe or atomic full topology snapshot. The SDK model tests use constructed responses only, without AWS or runtime wiring. The connector remains fail-closed; this building block is not an approved production direct source.
+
 ## Fallback production acceptance gates
 
 These are required evidence, not claims that the offline model or an implementation meets them:

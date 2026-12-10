@@ -7,6 +7,7 @@ import java.time.Duration;
 import java.util.*;
 import org.apache.kafka.connect.json.JsonConverter;
 import org.example.ddbkfcon.connector.SourcePositionCodec;
+import org.example.ddbkfcon.connector.StreamsPageDecoder;
 import org.testng.annotations.Test;
 import software.amazon.awssdk.auth.credentials.*;
 import software.amazon.awssdk.http.apache.*;
@@ -45,7 +46,12 @@ public class DynamoLocalStreamIT {
    db.putItem(r -> r.tableName(table).item(item("one")));
    db.putItem(r -> r.tableName(table).item(item("two")));
    db.deleteItem(r -> r.tableName(table).key(Map.of("pk", AttributeValue.fromS("key"))));
-   var shards = streams.describeStream(r -> r.streamArn(arn)).streamDescription().shards();
+   var description = streams.describeStream(r -> r.streamArn(arn));
+   var shardPage = StreamsPageDecoder.describe(description, arn, null);
+   assertEquals(shardPage.shardsPresent(), description.streamDescription().hasShards());
+   assertEquals(shardPage.identityVerified(), description.streamDescription().streamArn() != null);
+   assertEquals(shardPage.streamStatus(), description.streamDescription().streamStatusAsString());
+   var shards = shardPage.shards();
    assertEquals(shards.size(), 1);
    String shard = shards.get(0).shardId();
    String iterator = streams.getShardIterator(r -> r.streamArn(arn).shardId(shard).shardIteratorType(ShardIteratorType.TRIM_HORIZON)).shardIterator();
@@ -54,7 +60,9 @@ public class DynamoLocalStreamIT {
    while (records.size() < 3 && System.nanoTime() < deadline) {
     final String next = iterator;
     var response = streams.getRecords(r -> r.shardIterator(next));
-    records.addAll(response.records()); iterator = response.nextShardIterator();
+    var page = StreamsPageDecoder.records(response);
+    assertEquals(page.recordsPresent(), response.hasRecords());
+    records.addAll(page.records()); iterator = page.nextIterator();
     if (records.size() < 3) Thread.sleep(200);
    }
    assertEquals(records.size(), 3);
