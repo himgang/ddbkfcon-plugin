@@ -31,7 +31,7 @@ public class SourcePositionCodecTest {
     public void roundTripAndValueSemantics() {
         var partitionMap = SourcePositionCodec.encodePartition(PARTITION);
         var offsetMap = SourcePositionCodec.encodeOffset(OFFSET);
-        assertEquals(partitionMap, Map.of("version", "1", "stream_arn", PARTITION.streamArn(), "shard_id", " shard-1 "));
+        assertEquals(partitionMap, Map.of("partition", "1.YXJuOmF3czpkeW5hbW9kYjpyZWdpb246YWNjb3VudDp0YWJsZS90L3N0cmVhbS9maXJzdA.IHNoYXJkLTEg"));
         assertEquals(offsetMap, Map.of("version", "1", "sequence_number", OFFSET.sequenceNumber()));
         assertEquals(SourcePositionCodec.decodePartition(partitionMap), PARTITION);
         assertEquals(SourcePositionCodec.decodeOffset(offsetMap), OFFSET);
@@ -74,6 +74,20 @@ public class SourcePositionCodecTest {
         assertThrows(IllegalArgumentException.class, () -> new SourcePositionCodec.Offset("\u00a0"));
     }
 
+    @Test
+    public void rejectsNoncanonicalAndInvalidUnicode() {
+        for (String token : new String[] {"2.YQ.Yg", "1.YQ==.Yg", "1.YR.Yg", "1._w.Yg", "1.77-9.Yg.", "1..Yg", "1.IA.Yg", "1.YQ.Yg+"}) {
+            assertThrows(IllegalArgumentException.class, () -> SourcePositionCodec.decodePartition(Map.of("partition", token)));
+        }
+        assertThrows(IllegalArgumentException.class, () -> SourcePositionCodec.decodePartition(Map.of("version", "1", "stream_arn", "a", "shard_id", "b")));
+        assertThrows(IllegalArgumentException.class, () -> new SourcePositionCodec.Partition("\ud800", "b"));
+        assertThrows(IllegalArgumentException.class, () -> new SourcePositionCodec.Partition("a", "\udc00"));
+        var unicode = new SourcePositionCodec.Partition(" a.😀 ", "é.分");
+        assertEquals(SourcePositionCodec.decodePartition(SourcePositionCodec.encodePartition(unicode)), unicode);
+        assertNotEquals(SourcePositionCodec.encodePartition(new SourcePositionCodec.Partition("a.b", "c")),
+                SourcePositionCodec.encodePartition(new SourcePositionCodec.Partition("a", "b.c")));
+    }
+
     private static void reject(boolean partition, Map<String, ?> map) {
         assertThrows(IllegalArgumentException.class, () -> {
             if (partition) SourcePositionCodec.decodePartition(map);
@@ -95,7 +109,7 @@ public class SourcePositionCodecTest {
 
     @Test
     public void writerSerializesCanonicalBytesAcrossJvmRestarts() throws Exception {
-        byte[] expectedKey = "[\"connector\",{\"version\":\"1\",\"stream_arn\":\"arn:stream\",\"shard_id\":\"shard-1\"}]".getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        byte[] expectedKey = "[\"connector\",{\"partition\":\"1.YXJuOnN0cmVhbQ.c2hhcmQtMQ\"}]".getBytes(java.nio.charset.StandardCharsets.UTF_8);
         byte[] expectedValue = "{\"version\":\"1\",\"sequence_number\":\"123\"}".getBytes(java.nio.charset.StandardCharsets.UTF_8);
         String classpath = System.getProperty("surefire.test.class.path", System.getProperty("java.class.path"));
         String javaExecutable = java.nio.file.Path.of(System.getProperty("java.home"), "bin", "java").toString();

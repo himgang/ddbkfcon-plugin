@@ -4,10 +4,13 @@ This is a pre-release, tentative contract, not a compatibility promise. It is a
 pure building block and is not wired into the connector runtime. Changes before
 release may require explicit migration of any stored positions.
 
-The partition is a schemaless Kafka Connect map of exactly three string keys and
-string values: `version` = `"1"`, `stream_arn` = the exact nonblank stream ARN,
-and `shard_id` = the exact nonblank shard ID. A recreated stream with a different
-ARN is a different partition. The offset is a separate map of exactly two string
+The partition is a schemaless Kafka Connect map with exactly one string field:
+`partition` = `1.<arn>.<shard>`, where each component is the canonical,
+unpadded base64url encoding of the strict UTF-8 bytes of the exact nonblank
+stream ARN or shard ID. The separators cannot appear in base64url. Malformed
+UTF-8, unpaired UTF-16 surrogates, padded or noncanonical base64url and empty
+components are rejected. A recreated stream with a different ARN is a different
+partition. The offset is a separate map of exactly two string
 keys and string values: `version` = `"1"` and `sequence_number` = a nonblank,
 opaque sequence number string. No parsing, ordering, trimming, normalization,
 coercion, source timestamp, credential, or invented shard-end marker is applied.
@@ -27,12 +30,15 @@ checkpoint bridge, and it does not make the fail-closed connector operational.
 
 ## Deterministic serialization
 
-V1 emits immutable maps in a fixed iteration order: partition `version`,
-`stream_arn`, `shard_id`; offset `version`, `sequence_number`. Pass the encoded
-partition directly to Connect for both writing and reading offsets; do not
-reconstruct it in an unordered map before either operation. Connect serializes
-the connector namespace and partition together into the backing-store key, so
-equal maps with different iteration order can address different offsets.
+The partition has only one field, so Connect 3.9.1 REST reconstruction cannot
+reorder partition fields during offset lookup. The offset map retains fixed
+iteration order `version`, `sequence_number`. Connect serializes the connector
+namespace and partition together into the backing-store key.
+
+This is a breaking change to the earlier pre-release v1 three-field partition.
+There is no fallback and no migration of persisted old positions. A future
+upgrade from that representation requires an explicit migration; resetting
+offsets can lose data. The connector remains fail-closed.
 
 Stable field order alone does not guarantee stable bytes across converters or
 versions: keep the key converter, its version and configuration, and the
@@ -40,4 +46,3 @@ connector namespace consistent, or plan an explicit offset migration. Tests
 assert the exact canonical key and value byte sequences produced by Connect's
 OffsetStorageWriter with the project's JsonConverter (schemas disabled) across
 separate JVMs; this is not a guarantee for other converters or configurations.
-Existing offsets written using a different field order may require migration.

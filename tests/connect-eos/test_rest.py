@@ -5,10 +5,10 @@ import unittest
 import urllib.error
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import patch, Mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'scripts'))
-from connect_eos_rest import ConnectRest
+from connect_eos_rest import ConnectRest, await_factory_offset
 
 
 class RestTest(unittest.TestCase):
@@ -48,6 +48,38 @@ class RestTest(unittest.TestCase):
             with self.subTest(timeout=timeout), self.assertRaises(ValueError): client.request('/', timeout=timeout)
         for port in (0, 65536, '80', True):
             with self.subTest(port=port), self.assertRaises(ValueError): ConnectRest(port)
+
+class OffsetPollingTest(unittest.TestCase):
+    partition = {'partition': 'canonical'}
+
+    def response(self, offset):
+        return {'offsets': [{'partition': self.partition, 'offset': offset}]}
+
+    def test_stale_then_expected(self):
+        expected = {'version': '1', 'sequence_number': '9'}
+        request = Mock(side_effect=[self.response(None), self.response({'version': '1', 'sequence_number': '4'}), self.response(expected)])
+        self.assertEqual(await_factory_offset(request, self.partition, 9, interval=0), expected)
+        self.assertEqual(request.call_count, 3)
+
+    def test_timeout_reports_last_null(self):
+        response = self.response(None)
+        with self.assertRaisesRegex(AssertionError, 'last response:.*None'):
+            await_factory_offset(Mock(return_value=response), self.partition, 9, timeout=0.01, interval=0.001)
+
+    def test_invalid_responses_fail_immediately(self):
+        good = self.response(None)['offsets'][0]
+        bad = [ {'offsets': []}, {'offsets': [good, good]},
+                {'offsets': [{'partition': {'wrong': 'partition'}, 'offset': None}]},
+                {'offsets': [{'partition': self.partition}]},
+                self.response({'version': '1', 'sequence_number': '10'}),
+                self.response({'version': 'wrong', 'sequence_number': '4'}) ]
+        for response in bad:
+            with self.subTest(response=response):
+                request = Mock(return_value=response)
+                with self.assertRaises(AssertionError):
+                    await_factory_offset(request, self.partition, 9)
+                self.assertEqual(request.call_count, 1)
+
 
 if __name__ == '__main__':
     unittest.main()

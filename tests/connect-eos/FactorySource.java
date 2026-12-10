@@ -32,7 +32,8 @@ public class FactorySource extends SourceConnector {
         public void start(Map<String,String> props) {
             topic = props.get("topic"); limit = Path.of(props.get("limit.file"));
             var partition = SourcePositionCodec.encodePartition(new SourcePositionCodec.Partition(ARN, SHARD));
-            Map<String,Object> offset = context.offsetStorageReader().offset(partition);
+            // Exercise the same one-field identity after an unordered map reconstruction.
+            Map<String,Object> offset = context.offsetStorageReader().offset(new HashMap<>(partition));
             if (offset != null && (!offset.keySet().equals(Set.of("version", "sequence_number"))
                     || !"1".equals(offset.get("version")))) {
                 throw new IllegalStateException("Unexpected reader offset: " + offset);

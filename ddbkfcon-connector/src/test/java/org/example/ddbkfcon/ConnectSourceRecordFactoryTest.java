@@ -31,7 +31,7 @@ public class ConnectSourceRecordFactoryTest {
         assertNull(r.keySchema()); assertNull(r.valueSchema()); assertNotNull(r.value());
         assertEquals(SourcePositionCodec.decodePartition(r.sourcePartition()), new SourcePositionCodec.Partition(ARN, "shard-1"));
         assertEquals(SourcePositionCodec.decodeOffset(r.sourceOffset()), new SourcePositionCodec.Offset("000123"));
-        assertEquals(new ArrayList<>(r.sourcePartition().keySet()), List.of("version", "stream_arn", "shard_id"));
+        assertEquals(new ArrayList<>(r.sourcePartition().keySet()), List.of("partition"));
         assertEquals(new ArrayList<>(r.sourceOffset().keySet()), List.of("version", "sequence_number"));
         assertThrows(UnsupportedOperationException.class, () -> r.sourcePartition().clear());
         assertThrows(UnsupportedOperationException.class, () -> r.sourceOffset().clear());

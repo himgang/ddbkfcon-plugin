@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+import base64
 """Trusted-code test supervisor; network namespace is not a sandbox.
 
 The filesystem and host Unix sockets remain accessible. Descendants can escape
@@ -7,7 +8,7 @@ process groups, and neither disk use nor complete cleanup is guaranteed.
 import os
 import json
 import urllib.error
-from connect_eos_rest import ConnectRest
+from connect_eos_rest import ConnectRest, await_factory_offset
 from connect_eos_dependencies import fixture_jars
 import re
 import shutil
@@ -264,7 +265,7 @@ plugin.path={work}/plugins
             with open(factory_limit, 'w') as f: f.write('5')
             request('/connectors', 'POST', {'name': 'factory', 'config': {'connector.class': 'fixture.FactorySource', 'tasks.max': '1', 'topic': 'factory-output', 'limit.file': factory_limit, 'exactly.once.support': 'required'}}, timeout=60)
             arn = 'arn:aws:dynamodb:us-east-1:123456789012:table/t/stream/2026-01-01T00:00:00.000'
-            partition = {'version':'1', 'stream_arn':arn, 'shard_id':'shard-1'}
+            partition = {'partition': '1.' + base64.urlsafe_b64encode(arn.encode('utf-8')).decode('ascii').rstrip('=') + '.' + base64.urlsafe_b64encode(b'shard-1').decode('ascii').rstrip('=')}
             expected_key = json.dumps(['factory', partition], separators=(',', ':'), ensure_ascii=False).encode('utf-8')
             def factory_offset(n):
                 path = os.path.join(work, 'offset-observation.txt')
@@ -282,17 +283,8 @@ plugin.path={work}/plugins
                             entries.append(json.loads(v))
                 return bool(entries) and entries[-1] == {'version':'1', 'sequence_number':str(n)}
             def check_rest(n):
-                raw = request('/connectors/factory/offsets', raw=True)
-                print('Factory REST raw response:', repr(raw), flush=True)
-                result = json.loads(raw)
-                matches = [entry for entry in result['offsets'] if entry.get('partition') == partition]
-                if len(matches) != 1:
-                    raise AssertionError('Unexpected REST partition entries: ' + repr(result))
-                # HashMap iteration order is not guaranteed. A reordered lookup can
-                # return null; when it does resolve it must return the exact offset.
-                if 'offset' not in matches[0] or matches[0]['offset'] not in (None, {'version':'1', 'sequence_number':str(n)}):
-                    raise AssertionError('Unexpected REST offset: ' + repr(matches[0]))
-                print('Factory REST observed:', repr(matches[0].get('offset')), flush=True)
+                offset = await_factory_offset(request, partition, n)
+                print('Factory REST observed:', repr(offset), flush=True)
             await_condition(lambda: factory_offset(4), 'factory first exact committed offset')
             check_rest(4)
             request('/connectors/factory/tasks/0/restart', 'POST', timeout=60)

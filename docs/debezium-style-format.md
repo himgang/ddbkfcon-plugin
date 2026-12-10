@@ -24,7 +24,7 @@ partition, null Connect timestamp, null key and value schemas, and the v1
 schemaless key and value described below. Even when creation time is available,
 the Connect timestamp is null; the original instant remains in the value's
 `source.creation_time`. Its immutable, iteration-ordered source partition is
-`{"version":"1","stream_arn":<exact ARN>,"shard_id":<exact shard>}` and
+`{"partition":"1.<base64url UTF-8 ARN>.<base64url UTF-8 shard>"}` and
 its immutable, iteration-ordered source offset is
 `{"version":"1","sequence_number":<exact sequence>}`. These are Connect
 position maps, not fields serialized by JsonConverter into the record key/value.
