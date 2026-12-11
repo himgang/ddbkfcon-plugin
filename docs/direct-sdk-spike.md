@@ -30,6 +30,12 @@ The script supplies chosen responses and errors; it is not an AWS emulator and d
 
 The caller owns cross-page identity and pagination consistency, cycle detection beyond one token, retries, retention, concurrency, ownership and checkpointing. A traversal is not a safe or atomic full topology snapshot. The SDK model tests use constructed responses only, without AWS or runtime wiring. The connector remains fail-closed; this building block is not an approved production direct source.
 
+## Explicit iterator request construction
+
+`ShardIteratorRequestFactory` is pure and unwired. Its separate methods require an explicit choice: resume strictly after a supplied committed offset, or select a new start at `TRIM_HORIZON`. It never defaults to `LATEST` or switches to a new start on missing, invalid, expired, or trimmed offsets. ARN, shard ID and opaque sequence are preserved exactly; documented API length bounds and nonblank position values are checked, but this does not validate service-side identity or prove that the sequence belongs to the shard. The caller must establish that the offset is durable and associated with that exact stream incarnation and shard. The SDK models alone cannot establish continuity; neither successful iterator creation nor lack of a trim exception proves retention completeness. An operator-selected trim-horizon start may omit earlier records and needs an explicit recovery/backfill decision.
+
+The factory requires well-formed UTF-16 for all request strings and counts API length bounds in Unicode code points. Partition construction already rejects malformed UTF-16; the offset codec remains unchanged for backwards compatibility and can still hold malformed sequences, which the factory rejects before constructing a request. The existing position codec is tentative: changes to partition serialization or offsets require a deliberate migration and recovery plan, not an automatic reset. This factory provides no fencing, ordering, checkpointing, or durable commit guarantees; runtime remains fail-closed. Its offline tests construct actual SDK request objects without a client or network.
+
 ## Fallback production acceptance gates
 
 These are required evidence, not claims that the offline model or an implementation meets them:
