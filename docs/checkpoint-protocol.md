@@ -2,6 +2,8 @@
 
 **Status: unresolved; fail closed.** This is not an implemented protocol or a delivery guarantee. The repo pins Kafka Connect 3.9.1, KCL 3.5.1, and DynamoDB Streams adapter 2.6.0. Source inspection establishes that a post-commit notification exists, but not that its callback identifies the offsets committed. A bridge based only on `commit()`/`commitRecord()` is not established. Do not enable the connector, advance a KCL checkpoint, or advertise at-least-once/exactly-once based on this document. No AWS writes were performed. See `design.md` and `kcl-spike.md` for other control-plane risks.
 
+The separate [retention continuity release gate](retention-continuity.md) applies even if the checkpoint bridge is eventually proven; durable offsets alone do not establish retained history.
+
 ## Invariants and identities
 
 For each `(stream ARN, shard ID)` and valid ownership epoch, the KCL persisted checkpoint must never pass the **verified durable Connect source offset**, which itself must represent a contiguous handled prefix under an explicitly approved handling policy. Sequence number and, where applicable, subsequence must be encoded losslessly and compared according to the source/KCL contract, not as ordinary lexicographic strings. Stream recreation must not reuse identity. `SHARD_END` may be persisted only after the complete parent prefix is verified durable, including the empty-parent case. KCL ownership loss cancels pending work and fences subsequent checkpoint attempts; a stale owner must not advance a checkpoint. Connect and KCL state are distinct stores; no atomic write across them is assumed.

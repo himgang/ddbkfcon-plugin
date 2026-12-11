@@ -50,6 +50,8 @@ AWS [GetRecords](https://docs.aws.amazon.com/amazondynamodb/latest/APIReference/
 
 Throttling and GetRecords limit-exceeded are distinct observations, not instructions to repeat a request or guarantees that its current position is idempotent. Limit exceeded may also mean an invalid request limit or too many shard readers; it is not unconditionally throttling. Any future bounded backoff must account for SDK retries already performed and operation-specific safety, rather than blindly adding a retry loop. A signal establishes neither retention completeness nor delivery guarantees. No runtime wiring, AWS service calls or network tests were added.
 
+The [retention continuity release gate](retention-continuity.md) specifies the evidentiary limits and candidate operating envelope; it remains unresolved.
+
 ## Fallback production acceptance gates
 
 These are required evidence, not claims that the offline model or an implementation meets them:
