@@ -152,6 +152,10 @@ auto.create.topics.enable=false
         text = open(check).read()
         if cluster not in text:
             raise SystemExit('Cluster identity mismatch: ' + text)
+        if os.environ.get('CONNECT_REASSIGNMENT_ONLY') == '1':
+            from connect_eos_reassignment import exercise
+            exercise(root, kafka, work, broker, cluster, spawn, run, exited, child)
+            raise SystemExit(0)
         with socket.socket() as s:
             s.bind(('127.0.0.1', 0)); rest = s.getsockname()[1]
         # Identity is verified before the first topic creation or worker write.
@@ -213,7 +217,8 @@ config.providers.file.class=org.apache.kafka.common.config.provider.FileConfigPr
         rest_client = ConnectRest(rest)
         worker_log = os.path.join(work, 'worker.log')
         with open(worker_log, 'w') as output:
-            worker_env = dict(os.environ, FIXTURE_POLICY_EVENTS=os.path.join(work, 'policy-events'), FIXTURE_TRANSFORM_EVENTS=os.path.join(work, 'transform-events'))
+            from connect_eos_env import worker_environment
+            worker_env = dict(worker_environment(os.environ), FIXTURE_POLICY_EVENTS=os.path.join(work, 'policy-events'), FIXTURE_TRANSFORM_EVENTS=os.path.join(work, 'transform-events'))
             worker = spawn([kafka + '/bin/connect-distributed.sh', worker_config], stdout=output, stderr=subprocess.STDOUT, env=worker_env)
             ready = False
             for _ in range(120):
