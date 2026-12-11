@@ -152,6 +152,10 @@ auto.create.topics.enable=false
         text = open(check).read()
         if cluster not in text:
             raise SystemExit('Cluster identity mismatch: ' + text)
+        if os.environ.get('CONNECT_ABORT_ONLY') == '1':
+            from connect_eos_abort import exercise
+            exercise(root, kafka, work, broker, cluster, spawn, run, exited, child)
+            raise SystemExit(0)
         if os.environ.get('CONNECT_REASSIGNMENT_ONLY') == '1':
             from connect_eos_reassignment import exercise
             exercise(root, kafka, work, broker, cluster, spawn, run, exited, child)

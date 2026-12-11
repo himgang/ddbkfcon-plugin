@@ -12,6 +12,9 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
 class ConnectRest:
     # Deliberately only the paths and methods used by this experiment.
     ALLOWED = {('GET', '/'), ('POST', '/connectors'),
+               ('GET', '/connectors/abort-probe/status'),
+               ('GET', '/connectors/abort-probe/offsets'),
+               ('POST', '/connectors/abort-probe/tasks/0/restart'),
                ('GET', '/connectors/reassignment/status'),
                ('GET', '/connectors/reassignment/offsets'),
                ('PUT', '/connector-plugins/fixture.PolicySource/config/validate'),
