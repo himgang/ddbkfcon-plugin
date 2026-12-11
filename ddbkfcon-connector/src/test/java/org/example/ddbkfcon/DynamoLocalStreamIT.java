@@ -7,6 +7,7 @@ import java.time.Duration;
 import java.util.*;
 import org.apache.kafka.connect.json.JsonConverter;
 import org.example.ddbkfcon.connector.SourcePositionCodec;
+import org.example.ddbkfcon.connector.ShardIteratorRequestFactory;
 import org.example.ddbkfcon.connector.StreamsPageDecoder;
 import org.testng.annotations.Test;
 import software.amazon.awssdk.auth.credentials.*;
@@ -54,7 +55,12 @@ public class DynamoLocalStreamIT {
    var shards = shardPage.shards();
    assertEquals(shards.size(), 1);
    String shard = shards.get(0).shardId();
-   String iterator = streams.getShardIterator(r -> r.streamArn(arn).shardId(shard).shardIteratorType(ShardIteratorType.TRIM_HORIZON)).shardIterator();
+   var partition = new SourcePositionCodec.Partition(arn, shard);
+   var start = ShardIteratorRequestFactory.startAtTrimHorizon(partition);
+   assertEquals(start.streamArn(), arn); assertEquals(start.shardId(), shard);
+   assertEquals(start.shardIteratorType(), ShardIteratorType.TRIM_HORIZON);
+   assertNull(start.sequenceNumber());
+   String iterator = streams.getShardIterator(start).shardIterator();
    List<software.amazon.awssdk.services.dynamodb.model.Record> records = new ArrayList<>();
    long deadline = System.nanoTime() + Duration.ofSeconds(20).toNanos();
    while (records.size() < 3 && System.nanoTime() < deadline) {
@@ -67,6 +73,22 @@ public class DynamoLocalStreamIT {
    }
    assertEquals(records.size(), 3);
    assertEquals(records.stream().map(r -> r.eventNameAsString()).toList(), List.of("INSERT", "MODIFY", "REMOVE"));
+   String firstSequence = Objects.requireNonNull(records.get(0).dynamodb().sequenceNumber());
+   var resume = ShardIteratorRequestFactory.resumeAfter(partition, new SourcePositionCodec.Offset(firstSequence));
+   assertEquals(resume.streamArn(), arn); assertEquals(resume.shardId(), shard);
+   assertEquals(resume.shardIteratorType(), ShardIteratorType.AFTER_SEQUENCE_NUMBER);
+   assertEquals(resume.sequenceNumber(), firstSequence);
+   String resumedIterator = streams.getShardIterator(resume).shardIterator();
+   List<software.amazon.awssdk.services.dynamodb.model.Record> resumed = new ArrayList<>();
+   long resumeDeadline = System.nanoTime() + Duration.ofSeconds(20).toNanos();
+   while (resumed.isEmpty() && System.nanoTime() < resumeDeadline) {
+    assertNotNull(resumedIterator, "Resume iterator ended before a record arrived");
+    var response = streams.getRecords(GetRecordsRequest.builder().shardIterator(resumedIterator).limit(1).build());
+    resumed.addAll(response.records()); resumedIterator = response.nextShardIterator();
+    if (resumed.isEmpty()) Thread.sleep(200);
+   }
+   assertEquals(resumed.size(), 1, "Timed out waiting for resumed record");
+   assertEquals(resumed.get(0), records.get(1), "Resume must return the exact observed second record");
    var factory = new ConnectSourceRecordFactory();
    var keyJson = new JsonConverter(); keyJson.configure(Map.of("schemas.enable", false), true);
    var valueJson = new JsonConverter(); valueJson.configure(Map.of("schemas.enable", false), false);
