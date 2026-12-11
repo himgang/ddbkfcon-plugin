@@ -13,6 +13,7 @@ import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.ExecutionException;
 import org.apache.kafka.clients.admin.Admin;
+import org.apache.kafka.clients.admin.NewTopic;
 import org.apache.kafka.clients.consumer.KafkaConsumer;
 import org.apache.kafka.clients.producer.KafkaProducer;
 import org.apache.kafka.clients.producer.ProducerRecord;
@@ -53,11 +54,16 @@ public class KafkaOffsetBrokerIT {
         assertNotNull(expectedClusterId, "Expected disposable cluster ID is required");
         assertFalse(expectedClusterId.isBlank(), "Expected disposable cluster ID must not be blank");
         String topic = "offset-it-" + UUID.randomUUID();
+        String fencingTopic = "fencing-it-" + UUID.randomUUID();
         Map<String, Object> common = Map.of("bootstrap.servers", bootstrap, "default.api.timeout.ms", "15000", "request.timeout.ms", "10000");
         // Read-only identity check must precede topic creation and all writes.
         try (Admin identity = Admin.create(common)) {
             assertEquals(identity.describeCluster().clusterId().get(15, TimeUnit.SECONDS), expectedClusterId,
                     "Refusing to write to an unexpected Kafka cluster");
+        }
+        try (Admin creator = Admin.create(common)) {
+            creator.createTopics(List.of(new NewTopic(fencingTopic, 1, (short) 1)
+                    .configs(Map.of("cleanup.policy", "delete")))).all().get(15, TimeUnit.SECONDS);
         }
         WorkerConfig config = mock(WorkerConfig.class);
         when(config.exactlyOnceSourceEnabled()).thenReturn(true);
@@ -105,18 +111,23 @@ public class KafkaOffsetBrokerIT {
 
                 // Replacement with the same transactional ID fences the old producer.
                 byte[] fencedKeyBytes = converter.fromConnectData(topic, null, List.of("connector", Map.of("shard", "fenced")));
-                ByteBuffer fencedKey = ByteBuffer.wrap(fencedKeyBytes);
+                byte[] outputKey = converter.fromConnectData(topic, null, List.of("connector", Map.of("shard", "output-" + UUID.randomUUID())));
                 Map<String, Object> replacementProps = new java.util.HashMap<>(producerProps);
                 replacementProps.put("transactional.id", "fence-it-" + UUID.randomUUID());
                 try (KafkaProducer<byte[], byte[]> old = new KafkaProducer<>(replacementProps);
                      KafkaProducer<byte[], byte[]> replacement = new KafkaProducer<>(replacementProps)) {
                     old.initTransactions();
                     old.beginTransaction();
-                    old.send(new ProducerRecord<>(topic, fencedKeyBytes, new byte[]{4})).get(15, TimeUnit.SECONDS);
+                    old.send(new ProducerRecord<>(fencingTopic, outputKey, new byte[]{10})).get(15, TimeUnit.SECONDS);
+                    old.send(new ProducerRecord<>(fencingTopic, fencedKeyBytes, new byte[]{4})).get(15, TimeUnit.SECONDS);
                     replacement.initTransactions();
+                    replacement.beginTransaction();
+                    replacement.send(new ProducerRecord<>(fencingTopic, outputKey, new byte[]{11})).get(15, TimeUnit.SECONDS);
+                    replacement.send(new ProducerRecord<>(fencingTopic, fencedKeyBytes, new byte[]{5})).get(15, TimeUnit.SECONDS);
+                    replacement.commitTransaction();
                     expectThrows(ProducerFencedException.class, old::commitTransaction);
                     try {
-                        old.send(new ProducerRecord<>(topic, fencedKeyBytes, new byte[]{8})).get(15, TimeUnit.SECONDS);
+                        old.send(new ProducerRecord<>(fencingTopic, fencedKeyBytes, new byte[]{8})).get(15, TimeUnit.SECONDS);
                         fail("fenced producer must not send");
                     } catch (ProducerFencedException expected) {
                         // send can fail synchronously
@@ -124,14 +135,11 @@ public class KafkaOffsetBrokerIT {
                         assertTrue(expected.getCause() instanceof ProducerFencedException,
                                 "send future must fail with ProducerFencedException: " + expected.getCause());
                     }
-                    byte[] replacementKeyBytes = converter.fromConnectData(topic, null, List.of("connector", Map.of("shard", "replacement")));
-                    ByteBuffer replacementKey = ByteBuffer.wrap(replacementKeyBytes);
-                    replacement.beginTransaction();
-                    replacement.send(new ProducerRecord<>(topic, replacementKeyBytes, new byte[]{5})).get(15, TimeUnit.SECONDS);
-                    replacement.commitTransaction();
-                    Map<ByteBuffer, ByteBuffer> visible = store.get(List.of(fencedKey, replacementKey)).get(15, TimeUnit.SECONDS);
-                    assertNull(visible.get(fencedKey), "fenced in-flight write must remain invisible");
-                    assertEquals(visible.get(replacementKey), ByteBuffer.wrap(new byte[]{5}), "replacement commit must be visible");
+                    // The delete-policy topic preserves the aborted records as a control.
+                    assertEquals(scan(fencingTopic, consumerProps, "read_uncommitted", outputKey, fencedKeyBytes),
+                            List.of("output:10", "offset:4", "output:11", "offset:5"), "physical log must contain old and replacement markers");
+                    assertEquals(scan(fencingTopic, consumerProps, "read_committed", outputKey, fencedKeyBytes),
+                            List.of("output:11", "offset:5"), "committed log must contain only replacement markers");
                 }
 
                 // Different IDs model reassignment to a different task ID, not Connect ownership.
@@ -144,16 +152,16 @@ public class KafkaOffsetBrokerIT {
                      KafkaProducer<byte[], byte[]> b = new KafkaProducer<>(bProps)) {
                     a.initTransactions();
                     a.beginTransaction();
-                    a.send(new ProducerRecord<>(topic, sharedBytes, new byte[]{6})).get(15, TimeUnit.SECONDS);
+                    a.send(new ProducerRecord<>(fencingTopic, sharedBytes, new byte[]{6})).get(15, TimeUnit.SECONDS);
                     b.initTransactions();
                     b.beginTransaction();
-                    b.send(new ProducerRecord<>(topic, sharedBytes, new byte[]{7})).get(15, TimeUnit.SECONDS);
+                    b.send(new ProducerRecord<>(fencingTopic, sharedBytes, new byte[]{7})).get(15, TimeUnit.SECONDS);
                     b.commitTransaction();
                     a.commitTransaction();
                     // The backing store is a latest-value cache; inspect the committed log instead.
                     KafkaConsumer<byte[], byte[]> reader = new KafkaConsumer<>(consumerProps);
                     try {
-                        TopicPartition partition = new TopicPartition(topic, 0);
+                        TopicPartition partition = new TopicPartition(fencingTopic, 0);
                         reader.assign(List.of(partition));
                         reader.seekToBeginning(List.of(partition));
                         List<ByteBuffer> values = new ArrayList<>();
@@ -174,4 +182,29 @@ public class KafkaOffsetBrokerIT {
             } finally { if (configured) store.stop(); }
         }
     }
+    private static List<String> scan(String topic, Map<String, Object> props, String isolation,
+                                     byte[] outputKey, byte[] offsetKey) {
+        Map<String, Object> readerProps = new java.util.HashMap<>(props);
+        readerProps.put("isolation.level", isolation);
+        try (KafkaConsumer<byte[], byte[]> reader = new KafkaConsumer<>(readerProps)) {
+            TopicPartition partition = new TopicPartition(topic, 0);
+            reader.assign(List.of(partition));
+            reader.seekToBeginning(List.of(partition));
+            assertEquals(reader.position(partition, Duration.ofSeconds(15)), 0L, "scan must start at beginning");
+            long end = reader.endOffsets(List.of(partition), Duration.ofSeconds(15)).get(partition);
+            List<String> records = new ArrayList<>();
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(15);
+            while (reader.position(partition, Duration.ofSeconds(15)) < end && System.nanoTime() < deadline) {
+                reader.poll(Duration.ofMillis(250)).forEach(record -> {
+                    String key = Arrays.equals(record.key(), outputKey) ? "output"
+                            : Arrays.equals(record.key(), offsetKey) ? "offset" : "unexpected";
+                    records.add(key + ":" + (record.value() == null || record.value().length != 1
+                            ? "invalid" : Byte.toUnsignedInt(record.value()[0])));
+                });
+            }
+            assertTrue(reader.position(partition, Duration.ofSeconds(15)) >= end, isolation + " scan timed out");
+            return records;
+        }
+    }
+
 }
