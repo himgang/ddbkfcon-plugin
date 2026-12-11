@@ -152,6 +152,12 @@ auto.create.topics.enable=false
         text = open(check).read()
         if cluster not in text:
             raise SystemExit('Cluster identity mismatch: ' + text)
+        if sys.argv[2:] == ['--local-streams']:
+            from connect_local_streams import exercise
+            exercise(root, kafka, work, broker, cluster, spawn, run, exited, child)
+            raise SystemExit(0)
+        if sys.argv[2:]:
+            raise SystemExit('Unknown arguments')
         if os.environ.get('CONNECT_ABORT_ONLY') == '1':
             from connect_eos_abort import exercise
             exercise(root, kafka, work, broker, cluster, spawn, run, exited, child)
@@ -657,8 +663,8 @@ config.providers.file.class=org.apache.kafka.common.config.provider.FileConfigPr
                 print('PASS: no child admitted during bounded observation after filtered marker.', flush=True)
             else: raise AssertionError('Unexpected filtered restart outcome')
 
-except BaseException:
-    if work and os.path.exists(os.path.join(work, 'worker.log')):
+except BaseException as error:
+    if not (isinstance(error, SystemExit) and error.code == 0) and work and os.path.exists(os.path.join(work, 'worker.log')):
         print(open(os.path.join(work, 'worker.log')).read()[-30000:], file=sys.stderr)
     raise
 finally:
