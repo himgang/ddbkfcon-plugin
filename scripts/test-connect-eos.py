@@ -14,7 +14,7 @@ from connect_eos_filtered import backing_latest, rest_map
 from connect_eos_dependencies import fixture_jars
 from connect_eos_attempts import assert_restart_attempts
 from connect_eos_overlap import assert_overlap_evidence
-import re
+from connect_eos_isolation import setup_required
 import shutil
 import signal
 import socket
@@ -80,12 +80,10 @@ def stop_all():
     return all_reaped
 
 try:
-    own = os.readlink('/proc/self/ns/net')
-    host = os.environ.get('OFFSET_IT_OUTSIDE_NETNS', '')
-    if not re.fullmatch(r'net:\[\d+\]', own) or not re.fullmatch(r'net:\[\d+\]', host) or own == host:
-        raise SystemExit('Refusing to run outside a separate network namespace')
-    if [name for _, name in socket.if_nameindex()] != ['lo']:
-        raise SystemExit('Refusing network namespace with non-loopback interfaces')
+    mode = os.environ.get('CONNECT_EOS_ISOLATION', 'unshare')
+    configure_loopback = setup_required(mode)
+    print(f'Isolation: {mode}, outside={os.environ["OFFSET_IT_OUTSIDE_NETNS"]}, '
+          f'inside={os.readlink("/proc/self/ns/net")}, interfaces={socket.if_nameindex()}', flush=True)
     root = sys.argv[1]
     kafka = os.environ['KAFKA_HOME']
     old = signal.pthread_sigmask(signal.SIG_BLOCK, SIGNALS)
@@ -93,7 +91,8 @@ try:
         work = tempfile.mkdtemp(prefix='offset-broker-it.')
     finally:
         signal.pthread_sigmask(signal.SIG_SETMASK, old)
-    run(['timeout', '-k', '2s', '10s', 'ip', 'link', 'set', 'lo', 'up'])
+    if configure_loopback:
+        run(['timeout', '-k', '2s', '10s', 'ip', 'link', 'set', 'lo', 'up'])
     with socket.socket() as a, socket.socket() as b:
         a.bind(('127.0.0.1', 0)); b.bind(('127.0.0.1', 0))
         broker, controller = a.getsockname()[1], b.getsockname()[1]
@@ -174,9 +173,15 @@ auto.create.topics.enable=false
         run(['timeout', '-k', '5s', '30s', kafka + '/bin/kafka-topics.sh', '--bootstrap-server', f'127.0.0.1:{broker}', '--create', '--topic', 'provider-output', '--partitions', '1', '--replication-factor', '1'])
         for topic in ('cooperative-output', 'overlap-output', 'marker-data', 'marker-control', 'marker-filtered-data', 'marker-filtered-control', 'marker-data-filtered-data', 'marker-data-filtered-control'):
             run(['timeout', '-k', '5s', '30s', kafka + '/bin/kafka-topics.sh', '--bootstrap-server', f'127.0.0.1:{broker}', '--create', '--topic', topic, '--partitions', '1', '--replication-factor', '1'])
+        fixed_slot_crash = os.environ.get('CONNECT_FIXED_SLOT_CRASH_ONLY') == '1'
+        fixed_slot_only = fixed_slot_crash or os.environ.get('CONNECT_FIXED_SLOT_ONLY') == '1'
+        if fixed_slot_only:
+            run(['timeout', '-k', '5s', '30s', kafka + '/bin/kafka-topics.sh', '--bootstrap-server', f'127.0.0.1:{broker}', '--create', '--topic', 'fixed-slot-output', '--partitions', '1', '--replication-factor', '1', '--config', 'cleanup.policy=delete'])
         worker_config = os.path.join(work, 'connect.properties')
         os.mkdir(os.path.join(work, 'plugins'))
         os.mkdir(os.path.join(work, 'plugins', 'synthetic'))
+        if fixed_slot_only:
+            run(['timeout', '-k', '5s', '30s', 'javac', '-cp', kafka + '/libs/*', '-d', os.path.join(work, 'plugins', 'synthetic'), os.path.join(root, 'tests/connect-eos/FixedSlotSource.java')])
         run(['timeout', '-k', '5s', '30s', 'javac', '-cp', kafka + '/libs/*', '-d', os.path.join(work, 'plugins', 'synthetic'), os.path.join(root, 'tests/connect-eos/SyntheticSource.java'), os.path.join(root, 'tests/connect-eos/PolicySource.java')])
         run(['timeout', '-k', '5s', '30s', 'javac', '-cp', kafka + '/libs/*', '-d', os.path.join(work, 'plugins', 'synthetic'), os.path.join(root, 'tests/connect-eos/CooperativeSource.java')])
         run(['timeout', '-k', '5s', '30s', 'javac', '-cp', kafka + '/libs/*', '-d', os.path.join(work, 'plugins', 'synthetic'), os.path.join(root, 'tests/connect-eos/OverlapSource.java')])
@@ -258,12 +263,49 @@ config.providers.file.class=org.apache.kafka.common.config.provider.FileConfigPr
                     except (urllib.error.URLError, ValueError, KeyError) as e: error = e
                     time.sleep(.5)
                 raise RuntimeError(f'Timeout waiting for {label}: {error}')
-            def committed(topic):
+            def committed(topic, isolation='read_committed'):
                 path = os.path.join(work, topic + '-read.txt')
                 with open(path, 'w') as out:
-                    run(['timeout', '-k', '5s', '30s', kafka + '/bin/kafka-console-consumer.sh', '--bootstrap-server', f'127.0.0.1:{broker}', '--topic', topic, '--from-beginning', '--timeout-ms', '2000', '--consumer-property', 'isolation.level=read_committed', '--property', 'print.key=true', '--property', 'key.separator=\t'], stdout=out)
+                    run(['timeout', '-k', '5s', '30s', kafka + '/bin/kafka-console-consumer.sh', '--bootstrap-server', f'127.0.0.1:{broker}', '--topic', topic, '--from-beginning', '--timeout-ms', '2000', '--consumer-property', 'isolation.level=' + isolation, '--property', 'print.key=true', '--property', 'key.separator=\t'], stdout=out)
                 with open(path) as f:
                     return [(json.loads(k), json.loads(v)) for k, v in (line.rstrip('\n').split('\t', 1) for line in f)]
+
+            if fixed_slot_crash:
+                from connect_eos_fixed_slot_crash import exercise
+
+                def replace_worker(after_death):
+                    global worker
+                    if exited(worker) or exited(child):
+                        raise RuntimeError('Worker or broker exited before deliberate crash')
+                    original_pid = worker.pid
+                    os.killpg(original_pid, signal.SIGKILL)
+                    deadline = time.monotonic() + 10
+                    while not exited(worker):
+                        if time.monotonic() >= deadline:
+                            raise RuntimeError('Original worker did not exit after SIGKILL')
+                        time.sleep(.1)
+                    status = os.waitid(os.P_PID, original_pid, os.WEXITED | os.WNOWAIT)
+                    if status is None or status.si_code != os.CLD_KILLED or status.si_status != signal.SIGKILL:
+                        raise RuntimeError(f'Unexpected original worker exit: {status}')
+                    after_death()
+                    worker = spawn([kafka + '/bin/connect-distributed.sh', worker_config],
+                                   stdout=output, stderr=subprocess.STDOUT, env=worker_env)
+
+                    def replacement_ready():
+                        info = request('/', timeout=2)
+                        if info.get('version') != '3.9.1' or info.get('kafka_cluster_id') != cluster:
+                            raise RuntimeError(f'Unexpected replacement worker: {info}')
+                        return info
+
+                    await_condition(replacement_ready, 'replacement worker REST identity')
+                    print(f'CRASH original PID {original_pid} killed; replacement PID {worker.pid}', flush=True)
+
+                exercise(request, await_condition, committed, work, replace_worker)
+                raise SystemExit(0)
+            if fixed_slot_only:
+                from connect_eos_fixed_slot_restart import exercise
+                exercise(request, await_condition, committed, work)
+                raise SystemExit(0)
             coop = os.path.join(work, 'cooperative-barrier')
             os.mkdir(coop, 0o700)
             try:

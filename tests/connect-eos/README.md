@@ -1,5 +1,28 @@
 # Distributed Connect EOS restart experiment
 
+## Docker route (synthetic only)
+
+When unprivileged `unshare` is unavailable, use a local Linux Docker Engine and a trusted, pre-pulled image with Python 3, Bash, coreutils and a glibc compatible with the mounted JDK (tested with `python:3.12-slim-bookworm`). Run as a non-root user with Docker access:
+
+```sh
+export JAVA_HOME=/path/to/jdk-25 KAFKA_HOME=/path/to/kafka_2.13-3.9.1
+export PATH="$JAVA_HOME/bin:/path/to/maven/bin:$PATH"
+export CONNECT_EOS_M2=/path/to/offline-maven-repository
+export CONNECT_EOS_DOCKER_IMAGE=python:3.12-slim-bookworm
+bash scripts/test-connect-eos.sh --docker
+# Or select one independent synthetic case:
+CONNECT_ABORT_ONLY=1 bash scripts/test-connect-eos.sh --docker
+CONNECT_REASSIGNMENT_ONLY=1 bash scripts/test-connect-eos.sh --docker
+CONNECT_FIXED_SLOT_ONLY=1 bash scripts/test-connect-eos.sh --docker
+CONNECT_FIXED_SLOT_CRASH_ONLY=1 bash scripts/test-connect-eos.sh --docker
+```
+
+The wrapper resolves the local image ID, builds offline on the host, then runs a disposable container with a private loopback-only namespace (`--network none`), no published ports, a non-root UID, all capabilities dropped, `no-new-privileges`, a read-only root and read-only nonrecursive bind mounts of the repository, JDK, Kafka and Maven cache. Kafka/Connect data is disposable tmpfs data. No extra capability, nested `unshare`, engine socket mount, or runtime image pull is used. The supervisor requires a different real network namespace identity, only `lo`, working loopback, non-root UID, zero capabilities and `no-new-privileges` before starting Kafka. This is a trusted-code runner with accidental-invocation checks, not a sandbox for hostile code or protection against a malicious Docker daemon. Use no credentials or sensitive inputs. The DynamoDB Local test is not supported by this route.
+
+**Fixed-slot restart slice:** one finite parent emits data and a terminal marker in order on one topic, with the checkpoint containing the marker's task UUID. The harness checks the exact `read_committed` prefix and independently read backing checkpoint before restarting task 0. A distinct instance must report the old UUID from its recovered offset, and the harness releases the child barrier only after rechecking the parent evidence. The child event, output and backing offset must carry the replacement UUID, with no additional parent records in the final bounded read. This is an ordinary same-worker task restart; it does not establish two-worker handoff, atomicity, crash-before-commit recovery, or stale-writer fencing. The separate reassignment and abort experiments are not substitutes for those cases.
+
+**Fixed-slot crash-before-commit replay:** task 0 emits parent data and completion without requesting a connector-defined transaction boundary. The harness requires both original records to be present under `read_uncommitted` but absent under `read_committed`, with no committed source checkpoints. It sends SIGKILL to the supervised worker, confirms its exit, and starts a fresh worker with the same Connect group and internal topics. The new task instance must recover both offsets as absent. The harness releases the child only after observing exactly one committed replay of the parent batch and its completion checkpoint. The final bounded reads require parent data, parent completion, and child in that order, all from the replacement, plus exact parent and child offsets. A final `read_uncommitted` read still includes the original attempt. This exercises a synthetic crash and replay, not concurrent worker handoff or stale-writer fencing.
+
 ## DynamoDB Local streams and Connect
 
 Run from the repository root (opt-in; not part of Maven verify):

@@ -6,6 +6,7 @@ description: Use when testing Kafka with an isolated broker.
 # Disposable Kafka tests
 
 - Run broker and clients in a fresh Linux user and network namespace with only loopback enabled; fail closed if namespace setup fails. Cache Maven dependencies first. This isolates host TCP networking, not host filesystem or Unix sockets: use trusted code only, not as a security sandbox.
+- For the synthetic Connect supervisor, if `unshare` is unavailable use the documented `--docker` route instead of adding capabilities. Use `--network none`, non-root UID, zero capabilities, `no-new-privileges`, no port mappings, read-only nonrecursive mounts and disposable scratch. Verify the real outside/inside network identities, interface list and loopback usability before formatting the broker. Do not reuse this route to bypass any DynamoDB archive validation.
 - Capture `/proc/self/ns/net` in the trusted outer runner before `unshare` and compare with the current identity inside; `/proc/1/ns/net` may be unreadable in a user namespace. Treat passed identities as accidental-invocation guards, not protection against spoofing; the runner is the supported entrypoint.
 - Inspect current interfaces with `socket.if_nameindex()` or netlink, not `/sys/class/net`: inherited sysfs can expose the outer namespace's interfaces.
 - Verify the broker cluster ID before any topic creation or writes; namespace isolation and an identity check address distinct risks.
