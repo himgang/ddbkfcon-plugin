@@ -179,7 +179,8 @@ public final class ShardLedgerStore implements AutoCloseable {
         for (var entry : changes) {
             var prior = entries.get(entry.shard());
             require(prior != null ? follows(prior, entry) : entry.equals(ShardLedger.plan(init, entries, entry.shard(),
-                    entry.slot(), entry.parentShardId(), entry.start(), entry.generation())), "invalid ledger change");
+                    entry.slot(), entry.parentShardId(), entry.start(), entry.unreadSince(),
+                    entry.generation())), "invalid ledger change");
             require(next.put(entry.shard(), entry) == null, "shard changed twice in one commit");
             values.put(ByteBuffer.wrap(CheckpointWireCodec.encodeKey(entry.shard())), ShardLedgerCodec.encodeEntry(entry));
         }

@@ -7,15 +7,18 @@ import java.nio.BufferUnderflowException;
 import java.nio.ByteBuffer;
 import java.nio.charset.CharacterCodingException;
 import java.nio.charset.StandardCharsets;
+import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 
 /** Structural wire validation only; decoded values do not attest to checkpoint trust. */
 public final class CheckpointWireCodec {
     private CheckpointWireCodec() {}
 
     public static final int VERSION = 1;
+    private static final int TIMED_WITNESS = 2;
     private static final int MAX_TEXT_BYTES = 4096;
     private static final int MAX_CHECKPOINT_BYTES = 4 * (Integer.BYTES + MAX_TEXT_BYTES) + 12;
-    static final int MAX_WITNESS_BYTES = 3 + 2 * MAX_CHECKPOINT_BYTES;
+    static final int MAX_WITNESS_BYTES = 3 + 2 * MAX_CHECKPOINT_BYTES + Long.BYTES;
     private static final int CHECKPOINT = 0x43;
 
     public record Shard(String streamIncarnation, String shardId) {}
@@ -29,6 +32,10 @@ public final class CheckpointWireCodec {
     /** Stable across assignment generations and value-codec versions. Lengths are big-endian. */
     public static byte[] encodeKey(Shard shard) {
         return write(out -> writeShard(out, shard));
+    }
+
+    static Shard decodeKey(byte[] key) {
+        return read(key, 2 * (Integer.BYTES + MAX_TEXT_BYTES), in -> new Shard(readText(in), readText(in)));
     }
 
     /** V1: type, version, shard (two strings), kind, position tag and optional sequence,
@@ -45,14 +52,23 @@ public final class CheckpointWireCodec {
     /** Explicit absence of a predecessor on the wire; this does not prove freshness. */
     public enum Initial implements Link { INSTANCE }
     public record Linked(Checkpoint predecessor) implements Link {}
-    public record Witness(Checkpoint checkpoint, Link link) {}
+    /** No change to the shard after this checkpoint was created before {@code unreadSince}. Null if unknown. */
+    public record Witness(Checkpoint checkpoint, Link link, Instant unreadSince) {
+        public Witness {
+            if (unreadSince != null) unreadSince = unreadSince.truncatedTo(ChronoUnit.MILLIS);
+        }
+        public Witness(Checkpoint checkpoint, Link link) {
+            this(checkpoint, link, null);
+        }
+    }
 
-    /** V1: witness type, version, current checkpoint, link tag, optional predecessor checkpoint. */
+    /** V1: witness type, version, current checkpoint, link tag, optional predecessor checkpoint.
+     * V2 adds the unread-since time as signed big-endian epoch milliseconds. */
     public static byte[] encodeWitness(Witness witness) {
         validateWitness(witness);
         return write(out -> {
             out.writeByte(0x57);
-            out.writeByte(VERSION);
+            out.writeByte(witness.unreadSince() == null ? VERSION : TIMED_WITNESS);
             writeCheckpoint(out, witness.checkpoint());
             if (witness.link() instanceof Linked linked) {
                 out.writeByte(2);
@@ -60,20 +76,22 @@ public final class CheckpointWireCodec {
             } else {
                 out.writeByte(1);
             }
+            if (witness.unreadSince() != null) out.writeLong(witness.unreadSince().toEpochMilli());
         });
     }
 
     public static Witness decodeWitness(byte[] bytes, Shard expectedShard) {
         return read(bytes, MAX_WITNESS_BYTES, in -> {
             require(in.get() == 0x57, "not a witness");
-            require(in.get() == VERSION, "unsupported witness version");
+            int version = in.get();
+            require(version == VERSION || version == TIMED_WITNESS, "unsupported witness version");
             var current = readCheckpoint(in, expectedShard);
             Link link = switch (in.get()) {
                 case 1 -> Initial.INSTANCE;
                 case 2 -> new Linked(readCheckpoint(in, expectedShard));
                 default -> throw new IllegalArgumentException("invalid witness linkage tag");
             };
-            var witness = new Witness(current, link);
+            var witness = new Witness(current, link, version == VERSION ? null : Instant.ofEpochMilli(in.getLong()));
             validateWitness(witness);
             return witness;
         });

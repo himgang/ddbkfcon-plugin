@@ -1,5 +1,6 @@
 package org.example.ddbkfcon.coordination;
 
+import java.time.Instant;
 import org.apache.kafka.connect.data.Schema;
 import org.apache.kafka.connect.source.SourceRecord;
 import org.example.ddbkfcon.connector.SourcePositionCodec;
@@ -29,13 +30,30 @@ public final class CheckpointBatchBuilder {
     public static List<SourceRecord> build(String outputTopic, String controlTopic, Shard shard,
                                            String batchId, long generation, Link link, boolean exhausted,
                                            List<Output> outputs, Limits limits, long startedAtNanos) {
+        return build(outputTopic, controlTopic, shard, batchId, generation, link, exhausted, outputs, null, limits,
+                startedAtNanos);
+    }
+
+    /** The witness also records {@code unreadSince}: no change after this batch was created before it. */
+    public static List<SourceRecord> build(String outputTopic, String controlTopic, Shard shard,
+                                           String batchId, long generation, Link link, boolean exhausted,
+                                           List<Output> outputs, Instant unreadSince, Limits limits,
+                                           long startedAtNanos) {
         return build(outputTopic, controlTopic, shard, batchId, generation, link, exhausted,
-                outputs, limits, startedAtNanos, System::nanoTime);
+                outputs, unreadSince, limits, startedAtNanos, System::nanoTime);
     }
 
     static List<SourceRecord> build(String outputTopic, String controlTopic, Shard shard,
                                     String batchId, long generation, Link link, boolean exhausted,
                                     List<Output> outputs, Limits limits, long startedAtNanos, LongSupplier clock) {
+        return build(outputTopic, controlTopic, shard, batchId, generation, link, exhausted, outputs, null, limits,
+                startedAtNanos, clock);
+    }
+
+    private static List<SourceRecord> build(String outputTopic, String controlTopic, Shard shard,
+                                            String batchId, long generation, Link link, boolean exhausted,
+                                            List<Output> outputs, Instant unreadSince, Limits limits,
+                                            long startedAtNanos, LongSupplier clock) {
         validateTopic(outputTopic);
         validateTopic(controlTopic);
         require(!outputTopic.equals(controlTopic), "output and witness topics must be distinct");
@@ -65,7 +83,7 @@ public final class CheckpointBatchBuilder {
         }
         var checkpoint = new Checkpoint(VERSION, shard, position, batchId, generation,
                 exhausted ? Kind.SHARD_END : Kind.PROGRESS);
-        var witness = new Witness(checkpoint, link);
+        var witness = new Witness(checkpoint, link, unreadSince);
         byte[] witnessValue = encodeWitness(witness);
         byte[] witnessKey = encodeKey(shard);
         require(remainingBytes >= witnessValue.length + (long) witnessKey.length, "batch payload too large");

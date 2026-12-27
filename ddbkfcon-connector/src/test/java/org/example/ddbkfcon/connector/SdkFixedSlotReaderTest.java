@@ -31,12 +31,14 @@ import org.example.ddbkfcon.coordination.CheckpointBatchBuilder.Limits;
 import org.example.ddbkfcon.coordination.CheckpointRecoveryAdapter;
 import org.example.ddbkfcon.coordination.CheckpointWireCodec;
 import org.example.ddbkfcon.coordination.CheckpointReconciler.Checkpoint;
+import org.example.ddbkfcon.coordination.CheckpointReconciler.EmptyPrefix;
 import org.example.ddbkfcon.coordination.CheckpointReconciler.Kind;
 import org.example.ddbkfcon.coordination.CheckpointReconciler.Sequence;
 import org.example.ddbkfcon.coordination.CheckpointReconciler.Shard;
 import org.example.ddbkfcon.connector.StartingPositionVerifier.Baseline;
 import org.example.ddbkfcon.connector.StartingPositionVerifier.BoundEvidence;
 import org.example.ddbkfcon.connector.StartingPositionVerifier.Cut;
+import org.example.ddbkfcon.connector.StartingPositionVerifier.Horizon;
 import org.example.ddbkfcon.coordination.CheckpointRecoveryAdapter.*;
 import org.example.ddbkfcon.coordination.CheckpointReconciler.Fresh;
 import org.example.ddbkfcon.coordination.CheckpointReconciler.Head;
@@ -111,6 +113,84 @@ public final class SdkFixedSlotReaderTest {
         var end = Durable.commit(reader(sdk).poll(head), head.checkpoint());
         assertEquals(end.checkpoint().kind(), Kind.SHARD_END);
         assertEquals(end.checkpoint().position(), new Sequence(FIRST));
+    }
+
+    @Test
+    public void horizonStartReadsWhateverIsOldestAndResumesFromItsCheckpoint() {
+        var sdk = new FakeSdk();
+        sdk.pages.add(page("empty"));
+        sdk.pages.add(page("more", record(SECOND)));
+        var reader = reader(sdk);
+        assertTrue(reader.pollFresh(Horizon.INSTANCE).isEmpty());
+        var batch = reader.pollFresh(Horizon.INSTANCE);
+        assertEquals(sdk.opens, List.of(horizonRequest()));
+        sdk.pages.add(page("more", record(SECOND)));
+        assertSameRecords(reader(sdk).pollFresh(Horizon.INSTANCE), batch);
+        var head = Durable.commit(batch, null);
+        assertEquals(head.checkpoint().position(), new Sequence(SECOND));
+        sdk.pages.add(page("next"));
+        assertTrue(reader.poll(head).isEmpty());
+        assertEquals(sdk.opens.getLast(), exactRequest(SECOND));
+    }
+
+    @Test
+    public void witnessRecordsTheNewestIncludedChangeAndNeverMovesBack() {
+        var sdk = new FakeSdk();
+        var bound = NOW.minus(Duration.ofHours(1));
+        sdk.pages.add(page("next", record(FIRST, bound.minusSeconds(5)), record(SECOND, bound.plusSeconds(5))));
+        assertEquals(unreadSince(reader(sdk).pollFresh()), bound.plusSeconds(5));
+        // Older or missing creation times, and an empty end, keep the bound that admitted the read.
+        sdk.pages.add(page("next", record(FIRST, bound.minusSeconds(5)), record(SECOND)));
+        assertEquals(unreadSince(reader(sdk).pollFresh()), bound);
+        sdk.pages.add(page(null));
+        assertEquals(unreadSince(reader(sdk).pollFresh(Horizon.INSTANCE)), bound);
+        // Only the included prefix counts: the rest is still unread.
+        var limits = new Limits(2, SdkFixedSlotReader.DEFAULT_LIMITS.maxPayloadBytes(), Duration.ofSeconds(30).toNanos());
+        sdk.pages.add(page("next", record(FIRST, bound.plusSeconds(1)), record(SECOND, bound.plusSeconds(9))));
+        assertEquals(unreadSince(reader(sdk, limits).pollFresh()), bound.plusSeconds(1));
+    }
+
+    @Test
+    public void recordsReadAfterTheEvidenceExpiredAreDiscarded() {
+        var sdk = new FakeSdk();
+        sdk.pages.add(page("next", record(FIRST)));
+        var cut = new Cut(SHARD, "fresh", new Baseline(FIRST));
+        // The process sleeps between the check and the read.
+        var instants = new ArrayDeque<>(List.of(NOW, NOW.plus(Duration.ofHours(20))));
+        var clock = org.mockito.Mockito.mock(Clock.class);
+        org.mockito.Mockito.when(clock.instant()).thenAnswer(call -> instants.remove());
+        var task = SyntheticLifecycleTest.sdkTask(reader(sdk).sdk(), clock, () -> SyntheticLifecycleTest.exactCut(cut,
+                new Reads(NonValue.ABSENT, NonValue.ABSENT), freshEvidence(NOW, cut)));
+        var failure = expectThrows(ConnectException.class, task::poll);
+        assertTrue(failure.getMessage().contains("expired during the read"), failure.getMessage());
+    }
+
+    private static Instant unreadSince(List<SourceRecord> batch) {
+        return CheckpointWireCodec.decodeWitness((byte[]) batch.getLast().value(),
+                new CheckpointWireCodec.Shard(ARN, SHARD.shardId())).unreadSince();
+    }
+
+    private static Record record(String sequence, Instant created) {
+        var record = record(sequence);
+        return record.toBuilder().dynamodb(record.dynamodb().toBuilder().approximateCreationDateTime(created).build()).build();
+    }
+
+    @Test
+    public void closedShardWithNoRecordsFinishesOnlyFromTheHorizon() {
+        var sdk = new FakeSdk();
+        sdk.pages.add(page(null));
+        var reader = reader(sdk);
+        var batch = reader.pollFresh(Horizon.INSTANCE);
+        assertEquals(batch.size(), 1);
+        var end = Durable.commit(batch, null);
+        assertEquals(end.checkpoint().kind(), Kind.SHARD_END);
+        assertEquals(end.checkpoint().position(), EmptyPrefix.INSTANCE);
+        assertTrue(reader.poll(end).isEmpty());
+        assertTrue(reader(sdk).poll(end).isEmpty());
+        assertEquals(sdk.reads.size(), 1);
+
+        sdk.pages.add(page(null));
+        expectThrows(ConnectException.class, () -> reader(sdk).pollFresh());
     }
 
     @Test
@@ -297,7 +377,8 @@ public final class SdkFixedSlotReaderTest {
             assertEquals(marker.topic(), "witness");
             var shard = new CheckpointWireCodec.Shard(ARN, SHARD.shardId());
             var wire = CheckpointWireCodec.decodeWitness((byte[]) marker.value(), shard);
-            var position = new Sequence(((CheckpointWireCodec.Sequence) wire.checkpoint().position()).exact());
+            var position = wire.checkpoint().position() instanceof CheckpointWireCodec.Sequence sequence
+                    ? new Sequence(sequence.exact()) : EmptyPrefix.INSTANCE;
             var checkpoint = new Checkpoint(1, SHARD, position, wire.checkpoint().batchId(),
                     wire.checkpoint().assignmentGeneration(), Kind.valueOf(wire.checkpoint().kind().name()));
             return new Durable(checkpoint, predecessor, throughConnect(marker.sourceOffset()), (byte[]) marker.value());
@@ -330,7 +411,11 @@ public final class SdkFixedSlotReaderTest {
 
     private record Harness(SdkFixedSlotReader sdk, FakeTimer timer) {
         List<SourceRecord> pollFresh() {
-            var cut = new Cut(SHARD, "fresh", new Baseline(FIRST));
+            return pollFresh(new Baseline(FIRST));
+        }
+
+        List<SourceRecord> pollFresh(StartingPositionVerifier.StartPosition start) {
+            var cut = new Cut(SHARD, "fresh", start);
             return SdkFixedSlotReaderTest.poll(sdk, cut, NOW, new Reads(NonValue.ABSENT, NonValue.ABSENT),
                     freshEvidence(NOW, cut));
         }
@@ -385,6 +470,11 @@ public final class SdkFixedSlotReaderTest {
     private static GetShardIteratorRequest exactRequest(String sequence) {
         return GetShardIteratorRequest.builder().streamArn(ARN).shardId(SHARD.shardId())
                 .shardIteratorType(ShardIteratorType.AFTER_SEQUENCE_NUMBER).sequenceNumber(sequence).build();
+    }
+
+    private static GetShardIteratorRequest horizonRequest() {
+        return GetShardIteratorRequest.builder().streamArn(ARN).shardId(SHARD.shardId())
+                .shardIteratorType(ShardIteratorType.TRIM_HORIZON).build();
     }
 
     static Record record(String sequence) {
