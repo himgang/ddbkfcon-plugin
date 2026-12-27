@@ -49,6 +49,13 @@ class RestTest(unittest.TestCase):
         for port in (0, 65536, '80', True):
             with self.subTest(port=port), self.assertRaises(ValueError): ConnectRest(port)
 
+    def test_multi_task_allows_only_named_reads_and_one_config_update_route(self):
+        expected = {('GET', f'/connectors/multi-task/{path}') for path in ('status', 'tasks', 'offsets')}
+        expected.add(('PUT', '/connectors/multi-task/config'))
+        self.assertEqual({entry for entry in ConnectRest.ALLOWED
+                          if entry[1].startswith('/connectors/multi-task')}, expected)
+
+
 class OffsetPollingTest(unittest.TestCase):
     partition = {'partition': 'canonical'}
 

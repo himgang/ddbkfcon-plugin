@@ -15,6 +15,11 @@ CONNECT_ABORT_ONLY=1 bash scripts/test-connect-eos.sh --docker
 CONNECT_REASSIGNMENT_ONLY=1 bash scripts/test-connect-eos.sh --docker
 CONNECT_FIXED_SLOT_ONLY=1 bash scripts/test-connect-eos.sh --docker
 CONNECT_FIXED_SLOT_CRASH_ONLY=1 bash scripts/test-connect-eos.sh --docker
+CONNECT_MULTI_TASK_ONLY=1 bash scripts/test-connect-eos.sh --docker
+CONNECT_MULTI_TASK_TRANSFER_ONLY=1 bash scripts/test-connect-eos.sh --docker
+CONNECT_MULTI_TASK_RESTART_ONLY=1 bash scripts/test-connect-eos.sh --docker
+CONNECT_REAL_FIXED_SLOT_ONLY=1 bash scripts/test-connect-eos.sh --docker
+CONNECT_REAL_FIXED_SLOT_RESTART_ONLY=1 bash scripts/test-connect-eos.sh --docker
 ```
 
 The wrapper resolves the local image ID, builds offline on the host, then runs a disposable container with a private loopback-only namespace (`--network none`), no published ports, a non-root UID, all capabilities dropped, `no-new-privileges`, a read-only root and read-only nonrecursive bind mounts of the repository, JDK, Kafka and Maven cache. Kafka/Connect data is disposable tmpfs data. No extra capability, nested `unshare`, engine socket mount, or runtime image pull is used. The supervisor requires a different real network namespace identity, only `lo`, working loopback, non-root UID, zero capabilities and `no-new-privileges` before starting Kafka. This is a trusted-code runner with accidental-invocation checks, not a sandbox for hostile code or protection against a malicious Docker daemon. Use no credentials or sensitive inputs. The DynamoDB Local test is not supported by this route.
@@ -22,6 +27,34 @@ The wrapper resolves the local image ID, builds offline on the host, then runs a
 **Fixed-slot restart slice:** one finite parent emits data and a terminal marker in order on one topic, with the checkpoint containing the marker's task UUID. The harness checks the exact `read_committed` prefix and independently read backing checkpoint before restarting task 0. A distinct instance must report the old UUID from its recovered offset, and the harness releases the child barrier only after rechecking the parent evidence. The child event, output and backing offset must carry the replacement UUID, with no additional parent records in the final bounded read. This is an ordinary same-worker task restart; it does not establish two-worker handoff, atomicity, crash-before-commit recovery, or stale-writer fencing. The separate reassignment and abort experiments are not substitutes for those cases.
 
 **Fixed-slot crash-before-commit replay:** task 0 emits parent data and completion without requesting a connector-defined transaction boundary. The harness requires both original records to be present under `read_uncommitted` but absent under `read_committed`, with no committed source checkpoints. It sends SIGKILL to the supervised worker, confirms its exit, and starts a fresh worker with the same Connect group and internal topics. The new task instance must recover both offsets as absent. The harness releases the child only after observing exactly one committed replay of the parent batch and its completion checkpoint. The final bounded reads require parent data, parent completion, and child in that order, all from the replacement, plus exact parent and child offsets. A final `read_uncommitted` read still includes the original attempt. This exercises a synthetic crash and replay, not concurrent worker handoff or stale-writer fencing.
+
+## Concurrent two-task baseline
+
+`CONNECT_MULTI_TASK_ONLY=1` selects a synthetic, fresh-state case on one distributed EOS-enabled worker (also works without `--docker` where unprivileged namespaces are supported). Both task configs contain the same complete `v1;1;alpha;beta` manifest (format: schema version, generation, slot 0 shard list, slot 1 shard list). Both tasks enter a held first poll before either is released. Each writes one record whose value exactly matches the source checkpoint; the harness checks the full read-committed output and backing offset records, plus the effective REST offsets, against independently computed expectations. The partition key contains only the stream incarnation and shard, not the task slot or generation.
+
+Compile and run the manifest checks offline with the same Kafka distribution:
+
+```sh
+classes=$(mktemp -d)
+javac -cp "$KAFKA_HOME/libs/*" -d "$classes" tests/connect-eos/MultiTaskSource{,Test}.java &&
+  java -cp "$classes:$KAFKA_HOME/libs/*" fixture.MultiTaskSourceTest
+```
+
+The offline test covers manifest validation, stable partition keys, prefix validation and the child admission predicate. The baseline run does not update the config or transfer a shard.
+
+## Same-slot two-task worker restart
+
+`CONNECT_MULTI_TASK_RESTART_ONLY=1` starts with the same baseline and checks both exact committed checkpoints before sending SIGTERM to the worker. After the original worker exits, the harness starts a new JVM using the same worker configuration, broker and internal topics. There is no Connect config update: slot 0 still owns `alpha` and slot 1 still owns `beta` in generation 1.
+
+Each replacement reads its assigned shard's checkpoint through the task offset reader and enters a fresh poll barrier. The harness matches each recovered checkpoint to the original committed record and backing offset, and verifies that no output or offsets advanced while held. After release it requires just one next record per shard from the replacement instances, exact final backing and REST offsets, and byte-identical output and backing-topic keys across JVMs. Duplicate committed records fail the bounded full-topic reads. This synthetic case is not evidence of crash recovery, cross-slot transfer, fencing, or production behavior.
+
+## Orderly two-task config transfer
+
+`CONNECT_MULTI_TASK_TRANSFER_ONLY=1` starts with the same baseline. After both baseline records and checkpoints are committed, the harness sends one normal Connect config `PUT` with `v1;2;;alpha,beta`. Slot 0 becomes idle; the new slot 1 instance reads the existing `alpha` and `beta` checkpoints and resumes `alpha` on its unchanged source partition. `beta` stays at its original checkpoint. The harness verifies both published task configs and correlates the recovered checkpoints with the baseline task identities.
+
+The replacement first writes the next `alpha` sequence as a terminal record. The harness checks the exact read-committed output and backing offset history, plus current REST offsets, before releasing `alpha-child`. The replacement also requires the exact terminal checkpoint from the offset reader before emitting the child. Final checks require the same parent history, then one child record and its checkpoint, with no extra records in the bounded reads.
+
+**Graceful handoff is not fencing proof.** This synthetic case checks functional resume and parent-before-child ordering. It does not race producers, hold an old transaction open, force a crash, or show that a stale writer is fenced. It uses no AWS services.
 
 ## DynamoDB Local streams and Connect
 

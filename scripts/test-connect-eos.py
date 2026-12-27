@@ -157,6 +157,27 @@ auto.create.topics.enable=false
             raise SystemExit(0)
         if sys.argv[2:]:
             raise SystemExit('Unknown arguments')
+        real_baseline = os.environ.get('CONNECT_REAL_FIXED_SLOT_ONLY') == '1'
+        real_restart = os.environ.get('CONNECT_REAL_FIXED_SLOT_RESTART_ONLY') == '1'
+        checkpoint_batch = os.environ.get('CONNECT_REAL_FIXED_SLOT_CHECKPOINT_ONLY') == '1'
+        real_crash = os.environ.get('CONNECT_REAL_FIXED_SLOT_CRASH_ONLY') == '1'
+        precommit_crash = os.environ.get('CONNECT_REAL_FIXED_SLOT_PRECOMMIT_CRASH_ONLY') == '1'
+        if sum((real_baseline, real_restart, checkpoint_batch, real_crash, precommit_crash)) > 1:
+            raise SystemExit('Select just one real fixed-slot case: baseline, restart, checkpoint batch, post-commit crash, or pre-commit crash')
+        if real_baseline or real_restart or checkpoint_batch or real_crash or precommit_crash:
+            from connect_eos_real_fixed_slot import exercise
+            exercise(root, kafka, work, broker, cluster, spawn, run, exited, child,
+                     restart=real_restart, checkpoint_batch=checkpoint_batch, crash=real_crash,
+                     precommit_crash=precommit_crash)
+            raise SystemExit(0)
+        transfer = os.environ.get('CONNECT_MULTI_TASK_TRANSFER_ONLY') == '1'
+        restart = os.environ.get('CONNECT_MULTI_TASK_RESTART_ONLY') == '1'
+        if restart and (transfer or os.environ.get('CONNECT_MULTI_TASK_ONLY') == '1'):
+            raise SystemExit('Select the two-task restart independently of baseline and transfer')
+        if restart or transfer or os.environ.get('CONNECT_MULTI_TASK_ONLY') == '1':
+            from connect_eos_multi_task import exercise
+            exercise(root, kafka, work, broker, cluster, spawn, run, exited, child, transfer=transfer, restart=restart)
+            raise SystemExit(0)
         if os.environ.get('CONNECT_ABORT_ONLY') == '1':
             from connect_eos_abort import exercise
             exercise(root, kafka, work, broker, cluster, spawn, run, exited, child)

@@ -29,6 +29,13 @@ public final class ShardIteratorRequestFactory {
                 .sequenceNumber(committedOffset.sequenceNumber()).build();
     }
 
+    /** Start inclusively only at an independently admitted exact baseline. */
+    static GetShardIteratorRequest startAtExactSequence(SourcePositionCodec.Partition partition, String sequence) {
+        var exact = new SourcePositionCodec.Offset(sequence).sequenceNumber();
+        validateLength(exact, 21, 40, "sequence number");
+        return base(partition).shardIteratorType(ShardIteratorType.AT_SEQUENCE_NUMBER).sequenceNumber(exact).build();
+    }
+
     /** Explicit operator-selected new start, not a fallback for missing or invalid offsets. */
     public static GetShardIteratorRequest startAtTrimHorizon(SourcePositionCodec.Partition partition) {
         return base(partition).shardIteratorType(ShardIteratorType.TRIM_HORIZON).build();
