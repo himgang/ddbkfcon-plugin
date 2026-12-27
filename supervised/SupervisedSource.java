@@ -14,6 +14,8 @@
 package org.example.ddbkfcon.connector;
 
 import java.io.IOException;
+import java.lang.reflect.InvocationTargetException;
+import java.lang.reflect.Proxy;
 import java.net.URISyntaxException;
 import java.nio.file.Path;
 import java.time.Clock;
@@ -23,6 +25,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.stream.Collectors;
 import org.apache.kafka.clients.admin.Admin;
 import org.apache.kafka.common.config.ConfigDef;
@@ -80,7 +83,24 @@ public class SupervisedSource extends SourceConnector {
 
     static DynamoDbStreamsClient testTableClient(String streamArn) {
         testTable(streamArn);
-        return StreamsClients.create(streamArn);
+        return counting(StreamsClients.create(streamArn));
+    }
+
+    /** Prints how many reads were made, because AWS bills them. The client's own retries are not seen. */
+    private static DynamoDbStreamsClient counting(DynamoDbStreamsClient client) {
+        var reads = new AtomicLong();
+        return (DynamoDbStreamsClient) Proxy.newProxyInstance(DynamoDbStreamsClient.class.getClassLoader(),
+                new Class<?>[] {DynamoDbStreamsClient.class}, (proxy, method, arguments) -> {
+                    if (method.getName().equals("getRecords") && reads.incrementAndGet() % 1000 == 0) {
+                        System.out.println("STREAM READS 1000");
+                    }
+                    if (method.getName().equals("close")) System.out.println("STREAM READS " + reads.getAndSet(0) % 1000);
+                    try {
+                        return method.invoke(client, arguments);
+                    } catch (InvocationTargetException failure) {
+                        throw failure.getCause();
+                    }
+                });
     }
 
     @Override public void start(Map<String, String> properties) {

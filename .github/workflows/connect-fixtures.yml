@@ -31,7 +31,7 @@ jobs:
           - group: live-reader
             modes: CONNECT_LIVE_READER_ONLY CONNECT_LIVE_READER_PRECOMMIT_CRASH_ONLY CONNECT_LEDGER_ROLLOVER_ONLY CONNECT_LEDGER_FROZEN_WORKER_ONLY CONNECT_SUPERVISED_PLUGIN_ONLY CONNECT_AWS_REHEARSAL_ONLY
           - group: emulators
-            modes: EMULATOR_localstack EMULATOR_dynamodb-local AWS_TEST_TABLE
+            modes: EMULATOR_localstack EMULATOR_dynamodb-local AWS_TEST_TABLE AWS_TEST_RUNNER
           - group: suite-and-retention
             modes: DEFAULT_SUITE RETENTION
     name: ${{ matrix.group }}
@@ -71,6 +71,7 @@ jobs:
               DEFAULT_SUITE) bash scripts/test-connect-eos.sh --docker ;;
               RETENTION) bash scripts/test-retention-restart.sh --docker ;;
               AWS_TEST_TABLE) bash scripts/test-aws-test-table.sh ;;
+              AWS_TEST_RUNNER) CONNECT_AWS_RUNNER_ONLY=1 CONNECT_EMULATOR_ONLY=dynamodb-local bash scripts/test-connect-eos.sh --docker ;;
               EMULATOR_*)
                 # The script pins each image by digest and never pulls.
                 image=$(sed -n "/^  ${mode#EMULATOR_})/,/;;/s/^ *emulator_image=//p" scripts/test-connect-eos.sh)
