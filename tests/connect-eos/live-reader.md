@@ -23,6 +23,7 @@ Before the post-commit case starts its worker, `StoredCheckpointProbe` runs that
 CONNECT_LEDGER_ROLLOVER_ONLY=1 bash scripts/test-connect-eos.sh --docker
 CONNECT_LEDGER_FROZEN_WORKER_ONLY=1 bash scripts/test-connect-eos.sh --docker
 CONNECT_SUPERVISED_PLUGIN_ONLY=1 bash scripts/test-connect-eos.sh --docker
+CONNECT_AWS_REHEARSAL_ONLY=1 bash scripts/test-connect-eos.sh --docker
 ```
 
 `LedgerRolloverFixture` joins the ledger, discovery and reader. The runner creates the ledger with the real `init` command, then starts a stream of two roots. One root splits into two children and the other later gets one child.

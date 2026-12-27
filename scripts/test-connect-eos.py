@@ -189,6 +189,10 @@ auto.create.topics.enable=false
             from connect_eos_supervised import exercise
             exercise(root, kafka, work, broker, cluster, spawn, run, exited, child)
             raise SystemExit(0)
+        if os.environ.get('CONNECT_AWS_REHEARSAL_ONLY') == '1':
+            from connect_eos_rehearsal import exercise
+            exercise(root, kafka, work, broker, cluster, spawn, run, exited, child)
+            raise SystemExit(0)
         rollover = os.environ.get('CONNECT_LEDGER_ROLLOVER_ONLY') == '1'
         frozen = os.environ.get('CONNECT_LEDGER_FROZEN_WORKER_ONLY') == '1'
         if rollover and frozen:

@@ -68,11 +68,18 @@ public class SupervisedSource extends SourceConnector {
     ConnectorContext observed(ConnectorContext context) { return context; }
     Duration interval() { return Duration.ofSeconds(30); }
 
-    static DynamoDbStreamsClient testTableClient(String streamArn) {
+    /** The table a stream ARN names. Throws unless it is a test table. */
+    static String testTable(String streamArn) {
         StreamsClients.region(streamArn);
-        if (!streamArn.split(":", 6)[5].startsWith("table/" + TABLE_PREFIX)) {
-            throw new ConnectException("The supervised test reads only tables named " + TABLE_PREFIX + "*");
+        var table = streamArn.split("/")[1];
+        if (!table.startsWith(TABLE_PREFIX)) {
+            throw new ConnectException("The supervised test uses only tables named " + TABLE_PREFIX + "*");
         }
+        return table;
+    }
+
+    static DynamoDbStreamsClient testTableClient(String streamArn) {
+        testTable(streamArn);
         return StreamsClients.create(streamArn);
     }
 
