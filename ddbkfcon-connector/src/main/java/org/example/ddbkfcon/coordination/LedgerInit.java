@@ -74,7 +74,7 @@ public final class LedgerInit {
         }
     }
 
-    static LedgerDeployment.Settings settings(Map<String, String> worker, Map<String, String> connector) {
+    public static LedgerDeployment.Settings settings(Map<String, String> worker, Map<String, String> connector) {
         int slots;
         try {
             slots = Integer.parseInt(value(connector, "tasks.max"));
@@ -89,7 +89,7 @@ public final class LedgerInit {
     }
 
     /** Connection and security settings only, not converters or other worker settings. */
-    static Map<String, String> clientSettings(Map<String, String> worker) {
+    public static Map<String, String> clientSettings(Map<String, String> worker) {
         value(worker, "bootstrap.servers");
         var result = new HashMap<>(worker);
         result.keySet().retainAll(AdminClientConfig.configNames());

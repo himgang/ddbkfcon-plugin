@@ -2,22 +2,20 @@
 import json
 import os
 import signal
-import socket
 import subprocess
 import time
 import urllib.error
 import uuid
 from connect_eos_rest import ConnectRest
 from connect_eos_env import worker_environment
+from free_port import free_port
 
 
 def exercise(root, kafka, work, broker, cluster, spawn, run, exited, broker_process):
     def command(*args, **kw):
         return run(['timeout', '-k', '5s', '45s', *args], **kw)
     def port():
-        with socket.socket() as s:
-            s.bind(('127.0.0.1', 0))
-            return s.getsockname()[1]
+        return free_port()
     ports = [port(), port()]
     while ports[1] == ports[0]: ports[1] = port()
     plugins = os.path.join(work, 'plugins', 'synthetic')

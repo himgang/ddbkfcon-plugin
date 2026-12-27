@@ -3,15 +3,16 @@ import json
 import os
 from pathlib import Path
 import signal
-import socket
 import struct
 import subprocess
 import time
+from types import SimpleNamespace
 from urllib.error import URLError
 
 from connect_eos_env import worker_environment
 from connect_eos_live_reader import STREAM, stage, text, unescape, url
 from connect_eos_rest import ConnectRest
+from free_port import free_port
 
 NAME = 'ledger-rollover'
 TOPIC, WITNESS, OFFSETS, LEDGER = (f'{NAME}-{kind}' for kind in ('output', 'witness', 'offsets', 'ledger'))
@@ -73,23 +74,15 @@ def stopped(pid):
     return all(stat.read_text().rpartition(')')[2].split()[0] == 'T' for stat in Path(f'/proc/{pid}/task').glob('*/stat'))
 
 
-def exercise(root, kafka, work, broker, cluster, spawn, run, exited, broker_process, *, frozen=False):
-    work = Path(work).resolve()
-    bootstrap = f'127.0.0.1:{broker}'
-    plugins = stage(root, kafka, work, run, NAME, 'LedgerRolloverFixture')
+def deploy(kafka, work, bootstrap, cluster, plugins, config, run):
+    """Follow docs/supervised-aws-test.md: topics, worker file, init, fingerprint, approval file."""
     classpath = f'{kafka}/libs/*:{plugins / NAME}/*'
     for topic, options in ((TOPIC, [f'max.message.bytes={MAX_MESSAGE}']), (WITNESS, ['retention.ms=-1', 'retention.bytes=-1']),
                            (OFFSETS, ['cleanup.policy=compact']), (LEDGER, ['cleanup.policy=compact'])):
         run(['timeout', '-k', '5s', '30s', kafka + '/bin/kafka-topics.sh', '--bootstrap-server', bootstrap,
              '--create', '--topic', topic, '--partitions', '1', '--replication-factor', '1',
              *(arg for option in options for arg in ('--config', option))])
-    gates = work / 'gates'
-    gates.mkdir()
-    env = {k: v for k, v in worker_environment(os.environ).items() if not k.startswith('DDBKFCON_')}
-    with socket.socket() as s, socket.socket() as t:
-        s.bind(('127.0.0.1', 0))
-        t.bind(('127.0.0.1', 0))
-        port, second_port = s.getsockname()[1], t.getsockname()[1]
+    port, second_port = free_port(), free_port()
     properties = work / 'worker.properties'
     properties.write_text(f'''bootstrap.servers={bootstrap}
 group.id={NAME}-group
@@ -115,7 +108,7 @@ producer.max.request.size={MAX_MESSAGE}
 topic.creation.enable=false
 ''')
     connector = work / 'connector.properties'
-    connector.write_text(''.join(f'{key}={value}\n' for key, value in CONFIG.items()))
+    connector.write_text(''.join(f'{key}={value}\n' for key, value in config.items()))
 
     def java(main, *args):
         output = work / 'java.out'
@@ -133,10 +126,25 @@ topic.creation.enable=false
         run(['timeout', '-k', '5s', '60s', 'env', f'CLASSPATH={plugins / NAME}/*', kafka + '/bin/kafka-run-class.sh',
              'org.example.ddbkfcon.connector.RunningWorker', str(plugins / NAME)], stdout=stream)
     fingerprint = fingerprint_file.read_text().strip().removeprefix('worker.fingerprint=')
+    approved = {**config, 'ledger.id': ledger_id, 'worker.fingerprint': fingerprint}
+    approval = plugins / NAME / 'supervised.properties'
+    approval.write_text(''.join(f'{key}={value}\n' for key, value in {**approved, 'kafka.cluster.id': cluster}.items()))
+    return SimpleNamespace(properties=properties, port=port, second_port=second_port, java=java, approved=approved,
+                           approval=approval)
 
+
+def exercise(root, kafka, work, broker, cluster, spawn, run, exited, broker_process, *, frozen=False):
+    work = Path(work).resolve()
+    bootstrap = f'127.0.0.1:{broker}'
+    plugins = stage(root, kafka, work, run, NAME, 'LedgerRolloverFixture')
+    deployed = deploy(kafka, work, bootstrap, cluster, plugins, CONFIG, run)
+    properties, port, second_port, java = deployed.properties, deployed.port, deployed.second_port, deployed.java
+    ledger_id = deployed.approved['ledger.id']
+    gates = work / 'gates'
+    gates.mkdir()
+    env = {k: v for k, v in worker_environment(os.environ).items() if not k.startswith('DDBKFCON_')}
     created = int(time.time() * 1000)
-    env |= {'DDBKFCON_LIVE_BOOTSTRAP': bootstrap, 'DDBKFCON_LIVE_DIR': str(gates), 'DDBKFCON_LIVE_CREATED': str(created),
-            'DDBKFCON_LIVE_FINGERPRINT': fingerprint, 'DDBKFCON_LIVE_CLUSTER': cluster, 'DDBKFCON_LIVE_LEDGER_ID': ledger_id}
+    env |= {'DDBKFCON_LIVE_DIR': str(gates), 'DDBKFCON_LIVE_CREATED': str(created)}
 
     def ledger(action='read'):
         rows = [line.split()[1:] for line in java('connector.LedgerRolloverFixture$Tool', bootstrap, ledger_id, action)
@@ -219,7 +227,7 @@ topic.creation.enable=false
     info = wait(lambda: request('/', timeout=2), 'worker identity')
     if info.get('version') != '3.9.1' or info.get('kafka_cluster_id') != cluster:
         raise AssertionError(f'Unexpected worker identity: {info!r}')
-    request('/connectors', 'POST', {'name': NAME, 'config': {**CONFIG, 'ledger.id': ledger_id, 'worker.fingerprint': fingerprint}}, timeout=60)
+    request('/connectors', 'POST', {'name': NAME, 'config': deployed.approved}, timeout=60)
     wait(lambda: running() and assignments() == (A, B), 'discovered roots in task configs')
     wait(lambda: running() and counts() == {A: 2, B: 2}, 'first records of both roots')
     large = [json.loads(value) for _, value in read(TOPIC) if len(value) > 1 << 20]

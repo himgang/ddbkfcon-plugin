@@ -5,16 +5,15 @@ import os
 from pathlib import Path
 import re
 import signal
-import socket
 import struct
 import subprocess
 import time
 from urllib.error import URLError
-from zipfile import ZipFile
 
-from connect_eos_dependencies import fixture_jars
+from build_supervised_plugin import build
 from connect_eos_env import worker_environment
 from connect_eos_rest import ConnectRest
+from free_port import free_port
 
 NAME = 'live-reader'
 TOPIC, WITNESS, OFFSETS = NAME + '-output', NAME + '-witness', NAME + '-offsets'
@@ -92,23 +91,10 @@ def check_witnesses(rows, batches):
 
 
 def stage(root, kafka, work, run, name=NAME, fixture='LiveReaderFixture'):
-    target = Path(root) / 'ddbkfcon-connector' / 'target'
-    project = target / 'ddbkfcon-connector-0.1.0-SNAPSHOT.jar'
-    with ZipFile(project) as production:
-        if any(fixture in entry for entry in production.namelist()):
-            raise AssertionError('Fixture leaked into the production artifact')
-    plugin = work / 'plugins' / name
-    plugin.mkdir(parents=True)
-    for path in dict.fromkeys([str(project), *fixture_jars((target / 'runtime-classpath.txt').read_text())]):
-        (plugin / Path(path).name).symlink_to(Path(path).resolve(strict=True))
-    classes = work / 'fixture-classes'
-    service = classes / 'META-INF/services/org.apache.kafka.connect.source.SourceConnector'
-    service.parent.mkdir(parents=True)
-    service.write_text(f'org.example.ddbkfcon.connector.{fixture}\n')
-    run(['timeout', '-k', '5s', '60s', 'javac', '-cp', f'{kafka}/libs/*:{plugin}/*', '-d', str(classes),
-         str(Path(root) / f'tests/connect-eos/{fixture}.java')])
-    run(['timeout', '-k', '5s', '30s', 'jar', 'cf', str(plugin / 'live-fixture.jar'), '-C', str(classes), '.'])
-    return plugin.parent
+    plugins = work / 'plugins'
+    build(root, kafka, plugins / name, name=f'org.example.ddbkfcon.connector.{fixture}', jar='live-fixture.jar',
+          sources=[Path(root) / f'tests/connect-eos/{fixture}.java'], link=True, run=run)
+    return plugins
 
 
 def probe_transactions(root, kafka, work, bootstrap, plugin, run):
@@ -144,9 +130,7 @@ def exercise(root, kafka, work, broker, cluster, spawn, run, exited, broker_proc
             'DDBKFCON_LIVE_EVENTS': str(events), 'DDBKFCON_LIVE_SINCE': str(SINCE)}
     if precommit:
         env['DDBKFCON_LIVE_COMMIT_GATE'] = str(commit_gate)
-    with socket.socket() as s:
-        s.bind(('127.0.0.1', 0))
-        port = s.getsockname()[1]
+    port = free_port()
     properties = work / 'live-reader.properties'
     properties.write_text(f'''bootstrap.servers={bootstrap}
 group.id={NAME}-group

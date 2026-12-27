@@ -3,7 +3,6 @@ import json
 import os
 from pathlib import Path
 import signal
-import socket
 import subprocess
 import time
 import urllib.error
@@ -11,6 +10,7 @@ import uuid
 
 from connect_eos_env import worker_environment
 from connect_eos_rest import ConnectRest
+from free_port import free_port
 
 
 def exercise(root, kafka, work, broker, cluster, spawn, run, exited, broker_process, *, transfer=False, restart=False):
@@ -34,9 +34,7 @@ def exercise(root, kafka, work, broker, cluster, spawn, run, exited, broker_proc
     command(kafka + '/bin/kafka-topics.sh', '--bootstrap-server', bootstrap, '--create',
             '--topic', topic, '--partitions', '1', '--replication-factor', '1',
             '--config', 'cleanup.policy=delete')
-    with socket.socket() as s:
-        s.bind(('127.0.0.1', 0))
-        port = s.getsockname()[1]
+    port = free_port()
     properties = work / 'multi-task.properties'
     properties.write_text(f'''bootstrap.servers={bootstrap}
 group.id=multi-task-group

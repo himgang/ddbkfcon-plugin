@@ -13,6 +13,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from free_port import free_port
 
 SIGNALS = (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)
 children = []
@@ -85,9 +86,7 @@ try:
     finally:
         signal.pthread_sigmask(signal.SIG_SETMASK, old)
     run(['timeout', '-k', '2s', '10s', 'ip', 'link', 'set', 'lo', 'up'])
-    with socket.socket() as a, socket.socket() as b:
-        a.bind(('127.0.0.1', 0)); b.bind(('127.0.0.1', 0))
-        broker, controller = a.getsockname()[1], b.getsockname()[1]
+    broker, controller = free_port(), free_port()
     config = os.path.join(work, 'server.properties')
     with open(config, 'w') as f:
         f.write(f'''process.roles=broker,controller
