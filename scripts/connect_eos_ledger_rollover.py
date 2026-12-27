@@ -3,7 +3,6 @@ import json
 import os
 from pathlib import Path
 import signal
-import socket
 import struct
 import subprocess
 import time
@@ -13,6 +12,7 @@ from urllib.error import URLError
 from connect_eos_env import worker_environment
 from connect_eos_live_reader import STREAM, stage, text, unescape, url
 from connect_eos_rest import ConnectRest
+from free_port import free_port
 
 NAME = 'ledger-rollover'
 TOPIC, WITNESS, OFFSETS, LEDGER = (f'{NAME}-{kind}' for kind in ('output', 'witness', 'offsets', 'ledger'))
@@ -82,10 +82,7 @@ def deploy(kafka, work, bootstrap, cluster, plugins, config, run):
         run(['timeout', '-k', '5s', '30s', kafka + '/bin/kafka-topics.sh', '--bootstrap-server', bootstrap,
              '--create', '--topic', topic, '--partitions', '1', '--replication-factor', '1',
              *(arg for option in options for arg in ('--config', option))])
-    with socket.socket() as s, socket.socket() as t:
-        s.bind(('127.0.0.1', 0))
-        t.bind(('127.0.0.1', 0))
-        port, second_port = s.getsockname()[1], t.getsockname()[1]
+    port, second_port = free_port(), free_port()
     properties = work / 'worker.properties'
     properties.write_text(f'''bootstrap.servers={bootstrap}
 group.id={NAME}-group

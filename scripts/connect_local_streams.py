@@ -13,13 +13,12 @@ from pathlib import Path
 from connect_eos_dependencies import fixture_jars
 from connect_eos_env import worker_environment
 from connect_eos_rest import ConnectRest
+from free_port import free_port
 
 PIN = '7a94eb65f81aee270738751a4e5e3e6a7ad02a5d25194f55b83e08ec2ba6342b'
 
 def port():
-    with socket.socket() as s:
-        s.bind(('127.0.0.1', 0))
-        return s.getsockname()[1]
+    return free_port()
 
 def extract_archive(archive, work):
     # work is the runner's private mkdtemp (0700); same-account attackers are

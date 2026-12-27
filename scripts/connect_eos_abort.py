@@ -1,13 +1,13 @@
 """Opt-in connector abort probe, called only by the guarded supervisor."""
 import json
 import os
-import socket
 import signal
 import uuid
 import time
 import urllib.error
 from connect_eos_env import worker_environment
 from connect_eos_rest import ConnectRest
+from free_port import free_port
 
 
 def exercise(root, kafka, work, broker, cluster, spawn, run, exited, broker_process):
@@ -29,8 +29,7 @@ def exercise(root, kafka, work, broker, cluster, spawn, run, exited, broker_proc
     os.makedirs(plugins)
     command('javac', '-cp', kafka + '/libs/*', '-d', plugins, root + '/tests/connect-eos/AbortSource.java')
     command(kafka + '/bin/kafka-topics.sh', '--bootstrap-server', f'127.0.0.1:{broker}', '--create', '--topic', 'abort-output', '--partitions', '1', '--replication-factor', '1', '--config', 'cleanup.policy=delete')
-    with socket.socket() as s:
-        s.bind(('127.0.0.1', 0)); port = s.getsockname()[1]
+    port = free_port()
     config = work + '/abort-worker.properties'
     with open(config, 'w') as out:
         out.write(f'''bootstrap.servers=127.0.0.1:{broker}

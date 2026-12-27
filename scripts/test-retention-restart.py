@@ -16,6 +16,7 @@ from connect_eos_isolation import setup_required
 from retention_restart_fixture import (ADVANCED, CHECKPOINT, CHILD, NULL, OUTPUT,
                                        PARENT, PARENT_DISCOVERY, Halt, admitted_checkpoint,
                                        decode, encode, replay)
+from free_port import free_port
 
 SIGNALS = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
 DISCOVERY = 'synthetic-discovery'
@@ -175,8 +176,8 @@ class Supervisor:
         if bring_up_loopback:
             self.tooling('ip', 'link', 'set', 'lo', 'up')
         with socket.socket() as broker, socket.socket() as controller:
-            broker.bind(('127.0.0.1', 0))
-            controller.bind(('127.0.0.1', 0))
+            broker.bind(('127.0.0.1', free_port()))
+            controller.bind(('127.0.0.1', free_port()))
             self.port = broker.getsockname()[1]
             controller_port = controller.getsockname()[1]
             broker.listen()

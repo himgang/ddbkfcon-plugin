@@ -5,7 +5,6 @@ import os
 from pathlib import Path
 import re
 import signal
-import socket
 import struct
 import subprocess
 import time
@@ -14,6 +13,7 @@ from urllib.error import URLError
 from build_supervised_plugin import build
 from connect_eos_env import worker_environment
 from connect_eos_rest import ConnectRest
+from free_port import free_port
 
 NAME = 'live-reader'
 TOPIC, WITNESS, OFFSETS = NAME + '-output', NAME + '-witness', NAME + '-offsets'
@@ -130,9 +130,7 @@ def exercise(root, kafka, work, broker, cluster, spawn, run, exited, broker_proc
             'DDBKFCON_LIVE_EVENTS': str(events), 'DDBKFCON_LIVE_SINCE': str(SINCE)}
     if precommit:
         env['DDBKFCON_LIVE_COMMIT_GATE'] = str(commit_gate)
-    with socket.socket() as s:
-        s.bind(('127.0.0.1', 0))
-        port = s.getsockname()[1]
+    port = free_port()
     properties = work / 'live-reader.properties'
     properties.write_text(f'''bootstrap.servers={bootstrap}
 group.id={NAME}-group
