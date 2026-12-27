@@ -26,6 +26,8 @@ IAM roles cost nothing. The script creates no alarms, backups or autoscaling.
 
 ## Setup
 
+[Running the AWS test](aws-test-run.md) has the whole sequence, including when to do this.
+
 **1. Give the test machine an identity.** It is not an EC2 instance, so it cannot be handed a role; it needs a login that can switch to one. Install AWS CLI version 2 and set up a profile named `machine`. That login needs no permissions of its own. It must stay valid for the whole unattended run, about 35 hours.
 
 **2. Create the table and roles** with your own admin login. [AWS CloudShell](https://docs.aws.amazon.com/cloudshell/latest/userguide/welcome.html) already has the AWS CLI, so the admin login never has to reach the test machine.

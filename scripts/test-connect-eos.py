@@ -189,6 +189,10 @@ auto.create.topics.enable=false
             exercise(root, kafka, work, broker, cluster, spawn, run, exited, child)
             raise SystemExit(0)
         emulator = os.environ.get('CONNECT_EMULATOR_PORT')
+        if emulator and os.environ.get('CONNECT_AWS_RUNNER_ONLY') == '1':
+            from connect_eos_aws_runner import exercise
+            exercise(root, kafka, work, run, emulator)
+            raise SystemExit(0)
         if emulator or os.environ.get('CONNECT_AWS_REHEARSAL_ONLY') == '1':
             from connect_eos_rehearsal import exercise
             exercise(root, kafka, work, broker, cluster, spawn, run, exited, child, emulator=emulator)
