@@ -37,7 +37,7 @@ def build(root, kafka, plugin, *, name=CLASS, sources=(), jar='supervised.jar', 
         service.parent.mkdir(parents=True)
         service.write_text(name + '\n')
         run(['timeout', '-k', '5s', '60s', 'javac', '-cp', f'{kafka}/libs/*:{plugin}/*', '-d', str(classes),
-             str(root / 'supervised/SupervisedSource.java'), *map(str, sources)])
+             *map(str, sorted((root / 'supervised').glob('*.java'))), *map(str, sources)])
         run(['timeout', '-k', '5s', '30s', 'jar', 'cf', str(plugin / jar), '-C', str(classes), '.'])
 
 
