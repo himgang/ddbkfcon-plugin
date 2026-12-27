@@ -6,6 +6,9 @@ set -euo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
 mode=${1:-unshare}
 maven_repo=()
+if [[ -n ${CONNECT_EOS_M2:-} ]]; then
+  maven_repo=(-Dmaven.repo.local="$(realpath -e "$CONNECT_EOS_M2")")
+fi
 case "$mode" in
   unshare) (( $# == 0 )) || exit 2 ;;
   --docker)
@@ -58,7 +61,9 @@ if [[ $mode == --docker ]]; then
     --env TMPDIR=/tmp --env PYTHONDONTWRITEBYTECODE=1 --env PYTHONUNBUFFERED=1 \
     --env JAVA_TOOL_OPTIONS=-XX:ActiveProcessorCount=4 \
     --env CONNECT_EOS_ISOLATION=container --env "OFFSET_IT_OUTSIDE_NETNS=$outside" \
-    --env CONNECT_ABORT_ONLY --env CONNECT_REASSIGNMENT_ONLY --env CONNECT_FIXED_SLOT_ONLY --env CONNECT_FIXED_SLOT_CRASH_ONLY \
+    --env CONNECT_REAL_FIXED_SLOT_ONLY --env CONNECT_REAL_FIXED_SLOT_RESTART_ONLY --env CONNECT_REAL_FIXED_SLOT_CHECKPOINT_ONLY \
+    --env CONNECT_REAL_FIXED_SLOT_CRASH_ONLY --env CONNECT_REAL_FIXED_SLOT_PRECOMMIT_CRASH_ONLY \
+    --env CONNECT_ABORT_ONLY --env CONNECT_REASSIGNMENT_ONLY --env CONNECT_FIXED_SLOT_ONLY --env CONNECT_FIXED_SLOT_CRASH_ONLY --env CONNECT_MULTI_TASK_ONLY --env CONNECT_MULTI_TASK_TRANSFER_ONLY --env CONNECT_MULTI_TASK_RESTART_ONLY \
     --entrypoint python3 "$image" "$root/scripts/test-connect-eos.py" "$root" >/dev/null
   echo "Docker container: $name"
   timeout --kill-after=20s 20m docker start --attach "$name" &

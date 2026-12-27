@@ -60,6 +60,8 @@ For the separate DynamoDB Local SDK integration, set `JAVA_HOME`, `MAVEN_HOME`, 
 
 ## Remaining work and recommended sequence
 
+Use the [environment readiness checklist](environment-readiness.md) to separate isolated fixture work, proper test preparation, and live release decisions.
+
 See the [fixed-slot coordination proposal](coordination-proposal.md) for a candidate first milestone and its acceptance experiment.
 
 1. Agree on an explicit Kafka coordination design: shard ownership, epochs and fencing, assignment/reassignment, discovery, parent/child barriers, state durability, recovery and operational ownership. Establish whether Connect offsets can safely be the authoritative recovery boundary, including resets and ambiguous commits; do not treat a topic or EOS setting as a lease by itself.

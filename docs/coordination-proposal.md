@@ -53,3 +53,15 @@ The single-slot fixture is a prerequisite, not the MVP architecture. Alpha requi
 5. **Retention and AWS gates.** Prove [retention continuity](retention-continuity.md) for source replay and recovery of lineage; define and test Kafka witness, terminal evidence, and offset retention/compaction so restart and child admission remain verifiable. History loss must halt, never authorize a reset. Keep broker experiments synthetic and isolated. No real AWS calls or validation without explicit approval; synthetic tests do not establish real AWS behavior.
 
 All gates remain open for this candidate. The production connector and task remain fail-closed; this proposal makes no delivery guarantee.
+
+## Alpha scope: fixed slots only
+
+Alpha permits multiple concurrent tasks with pinned shard-to-slot ownership. Moving the same logical slot between workers is not cross-slot movement, but still requires verified recovery. Reject a manifest or task-count change that would move a known shard to another slot, and halt if prior ownership cannot be established; do not infer freshness from missing offsets. This is a release requirement, not a claim that production enforces it today.
+
+Cross-slot transfer and its fencing acceptance test are deferred beyond alpha. Checkpoint reconciliation, fail-closed recovery and parent admission, configuration enforcement, and retention continuity remain alpha gates. Production remains fail-closed until the fixed-slot path satisfies those gates.
+
+## Verified prerequisites
+
+- The isolated Kafka and distributed Connect 3.9.1 two-task baseline passed on one worker. Two distinct slots held their first polls concurrently under the same complete manifest. The exact read-committed output, backing offset entries, and REST offsets matched for both shards. This did not exercise reassignment or fencing.
+- The isolated 3.9.1 orderly transfer subsequently passed: a complete config update moved `alpha` from slot 0 to slot 1 under the same source key, resumed from its exact stored sequence, and produced the expected committed output and backing offsets. The fixture verified the durable parent terminal checkpoint before releasing the child. This was an orderly handoff, not evidence that a still-active prior writer cannot commit after takeover.
+- `CheckpointReconciler` is an offline decision helper, not a checkpoint reader or authority. It requires independently attested freshness or latest head, bounded visibility, current ownership/fencing, verified lineage, and retained history. It rejects a matching rewind relative to a current independent head and requires terminal evidence for every parent. The Maven tests exercise those decisions with supplied evidence; they do not establish how to obtain trustworthy evidence in production.

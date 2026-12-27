@@ -1,0 +1,200 @@
+/*
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     https://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package org.example.ddbkfcon.connector;
+
+import java.io.IOException;
+import java.time.Clock;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
+import org.apache.kafka.connect.errors.ConnectException;
+import org.apache.kafka.connect.source.SourceRecord;
+import org.example.ddbkfcon.connector.StartingPositionVerifier.BoundEvidence;
+import org.example.ddbkfcon.connector.StartingPositionVerifier.Cut;
+import org.example.ddbkfcon.coordination.CheckpointReconciler.Action;
+import org.example.ddbkfcon.coordination.CheckpointReconciler.Checkpoint;
+import org.example.ddbkfcon.coordination.CheckpointReconciler.Shard;
+import org.example.ddbkfcon.coordination.CheckpointRecoveryAdapter;
+import org.example.ddbkfcon.coordination.CheckpointRecoveryAdapter.Authority;
+import org.example.ddbkfcon.coordination.CheckpointRecoveryAdapter.Reads;
+import org.example.ddbkfcon.coordination.FixedSlotOwnershipValidator.Manifest;
+
+/** Internal read seam, never built from Connect settings. Supplies no writer, fencing,
+ * or atomicity across evidence acquisition and polling. */
+final class SyntheticFixedSlotRuntime {
+    private final int assignedSlot;
+    private final DeploymentEvidence deployment;
+    private final PrepareRead prepare;
+
+    private SyntheticFixedSlotRuntime(int assignedSlot, DeploymentEvidence deployment, PrepareRead prepare) {
+        this.assignedSlot = assignedSlot;
+        this.deployment = Objects.requireNonNull(deployment);
+        this.prepare = prepare;
+    }
+
+    SyntheticFixedSlotRuntime(int assignedSlot, DeploymentEvidence deployment, RecoveryEvidence recovery,
+                              Clock clock, SyntheticSource source) {
+        this(assignedSlot, deployment, (manifest, shards) -> {
+            var checkpoints = resume(manifest, shards, recovery, clock);
+            return checkpoints.isEmpty() ? List::of : () -> source.poll(checkpoints);
+        });
+        Objects.requireNonNull(recovery);
+        Objects.requireNonNull(clock);
+        Objects.requireNonNull(source);
+    }
+
+    int assignedSlot() { return assignedSlot; }
+    DeploymentEvidence deployment() { return deployment; }
+
+    static SyntheticFixedSlotRuntime withSdk(int assignedSlot, DeploymentEvidence deployment,
+            ExactEvidence evidence, Clock clock, SdkFixedSlotReader reader) {
+        Objects.requireNonNull(evidence);
+        Objects.requireNonNull(clock);
+        Objects.requireNonNull(reader);
+        return new SyntheticFixedSlotRuntime(assignedSlot, deployment, (manifest, shards) -> {
+            var readCut = evidence.current();
+            if (readCut == null || !manifest.equals(readCut.manifest())
+                    || !readCut.shards().keySet().equals(Set.copyOf(shards))) {
+                throw new ConnectException("Exact read cut does not match the admitted manifest and assigned shards");
+            }
+            var now = clock.instant();
+            var cuts = new ArrayList<Cut>(shards.size());
+            for (var shard : shards) {
+                var input = readCut.shards().get(shard);
+                var cut = input.requested();
+                if (cut == null || !shard.equals(cut.shard())) {
+                    throw new ConnectException("Exact read cut targets the wrong shard: " + shard);
+                }
+                var action = StartingPositionVerifier.verify(cut, now, input.reads(), input.parentReads(),
+                        input.evidence());
+                if (action != Action.START && action != Action.RESUME) {
+                    throw new ConnectException("No admitted exact start or resume for " + shard);
+                }
+                if (cut.position() instanceof StartingPositionVerifier.Recovery resume
+                        && resume.checkpoint().assignmentGeneration() > manifest.generation()) {
+                    throw new ConnectException("Checkpoint belongs to a future assignment for " + shard);
+                }
+                cuts.add(cut);
+            }
+            var admitted = new AdmittedCuts(cuts);
+            return cuts.isEmpty() ? List::of : () -> reader.pollExact(admitted);
+        });
+    }
+
+    static final class AdmittedCuts {
+        private final List<Cut> cuts;
+        private AdmittedCuts(List<Cut> cuts) { this.cuts = List.copyOf(cuts); }
+        List<Cut> cuts() { return cuts; }
+    }
+
+    @FunctionalInterface
+    interface ExactEvidence {
+        ExactReadCut current() throws IOException;
+    }
+
+    /** Provider supplies observations and independently established bound evidence for this head. */
+    record ExactReadCut(Manifest manifest, Map<Shard, ExactShard> shards) {
+        ExactReadCut { shards = Map.copyOf(shards); }
+    }
+
+    record ExactShard(Cut requested, Reads reads, Map<Shard, Reads> parentReads, BoundEvidence evidence) {
+        ExactShard { parentReads = Map.copyOf(parentReads); }
+    }
+
+    @FunctionalInterface
+    private interface PrepareRead {
+        PreparedRead prepare(Manifest manifest, List<Shard> shards) throws IOException;
+    }
+
+    @FunctionalInterface
+    interface PreparedRead {
+        List<SourceRecord> poll();
+    }
+
+    @FunctionalInterface
+    interface DeploymentEvidence {
+        /** Read the independently established published head, not a proposed successor. */
+        FixedSlotAlphaBoundary.Evidence current() throws IOException;
+    }
+
+    @FunctionalInterface
+    interface RecoveryEvidence {
+        ReadCut current() throws IOException;
+    }
+
+    @FunctionalInterface
+    interface SyntheticSource {
+        List<SourceRecord> poll(List<Checkpoint> checkpoints);
+    }
+
+    /** Recovery evidence identifies the complete head under which the cut was collected. */
+    record ReadCut(Manifest manifest, RetentionAdmissionGate.VerifiedEvidence retention,
+                   Map<Shard, Recovery> shards) {
+        ReadCut { shards = Map.copyOf(shards); }
+    }
+
+    record Recovery(Reads reads, Map<Shard, Reads> parentReads, Authority authority) {
+        Recovery { parentReads = Map.copyOf(parentReads); }
+    }
+
+    PreparedRead prepare(Manifest manifest) throws IOException {
+        var stream = manifest.deployment().streamId();
+        var slot = manifest.slots().stream().filter(s -> s.id().equals(Integer.toString(assignedSlot)))
+                .findFirst().orElseThrow();
+        var shards = slot.shards().stream().sorted().map(id -> new Shard(stream, id)).toList();
+        return prepare.prepare(manifest, shards);
+    }
+
+    private static List<Checkpoint> resume(Manifest manifest, List<Shard> shards, RecoveryEvidence recovery,
+            Clock clock) throws IOException {
+        var cut = recovery.current();
+        if (cut == null || !manifest.equals(cut.manifest())) {
+            throw new ConnectException("Synthetic recovery cut does not match the admitted manifest");
+        }
+        if (!cut.shards().keySet().equals(Set.copyOf(shards))) {
+            throw new ConnectException("Synthetic recovery cut does not match the assigned shards");
+        }
+        var checkpoints = new ArrayList<Checkpoint>(shards.size());
+        for (var shard : shards) {
+            var evidence = cut.shards().get(shard);
+            var decision = CheckpointRecoveryAdapter.recover(shard, evidence.reads(), evidence.parentReads(),
+                    evidence.authority());
+            if (decision.action() != Action.RESUME
+                    || decision.checkpoint().assignmentGeneration() > manifest.generation()) {
+                throw new ConnectException("No exact synthetic resume for " + shard);
+            }
+            checkpoints.add(decision.checkpoint());
+        }
+        var retention = RetentionAdmissionGate.evaluate(manifest.deployment().streamId(), clock.instant(), cut.retention());
+        if (retention != RetentionAdmissionGate.Decision.ADMIT) {
+            throw new ConnectException("Synthetic retention admission rejected: " + retention);
+        }
+        return List.copyOf(checkpoints);
+    }
+
+    @FunctionalInterface
+    interface EvidenceOperation<T> {
+        T run() throws IOException;
+    }
+
+    static <T> T checked(EvidenceOperation<T> operation) {
+        try {
+            return operation.run();
+        } catch (IOException | IllegalArgumentException e) {
+            throw new ConnectException("Synthetic fixed-slot evidence rejected", e);
+        }
+    }
+}
