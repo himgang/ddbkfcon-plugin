@@ -27,7 +27,9 @@ import org.apache.kafka.clients.admin.Admin;
 import org.apache.kafka.common.KafkaFuture;
 import org.apache.kafka.common.config.ConfigResource;
 import org.apache.kafka.connect.errors.ConnectException;
+import org.example.ddbkfcon.coordination.CheckpointWireCodec.Shard;
 import org.example.ddbkfcon.coordination.ShardLedger.Binding;
+import org.example.ddbkfcon.coordination.ShardLedger.Entry;
 
 /** Reads the real cluster and topic identities a ledger is bound to, and refuses topics that could lose
  * recovery state on their own. Replication, ACLs and later topic changes are not checked. */
@@ -53,6 +55,13 @@ public final class LedgerDeployment {
     public static ShardLedgerStore open(Map<String, ?> clientSettings, Settings settings, String ledgerId,
                                         Duration timeout) {
         return ShardLedgerStore.open(clientSettings, settings.ledgerTopic(), ledgerId,
+                inspect(clientSettings, settings, timeout), timeout);
+    }
+
+    /** Read-only view for tasks, with the same checks. It takes nothing over. */
+    public static Map<Shard, Entry> read(Map<String, ?> clientSettings, Settings settings, String ledgerId,
+                                         Duration timeout) {
+        return ShardLedgerStore.read(clientSettings, settings.ledgerTopic(), ledgerId,
                 inspect(clientSettings, settings, timeout), timeout);
     }
 

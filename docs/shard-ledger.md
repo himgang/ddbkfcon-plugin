@@ -1,6 +1,6 @@
 # Shard ledger design
 
-**Status: approved design, partly implemented.** `ShardLedger` and `ShardLedgerCodec` hold the record format, transitions and recovery rules, and `ShardLedgerStore` reads and writes the topic. `LedgerInit` is the operator command and `LedgerDeployment` the startup check. No connector uses the ledger yet; public startup stays fail-closed.
+**Status: approved design, partly implemented.** `ShardLedger` and `ShardLedgerCodec` hold the record format, transitions and recovery rules, and `ShardLedgerStore` reads and writes the topic. `LedgerInit` is the operator command and `LedgerDeployment` the startup check. `LedgerCoordinator` runs in the connector and `LedgerSlot` in each task, but only a test plugin builds them; public startup stays fail-closed.
 
 ## Decision
 
@@ -89,11 +89,11 @@ The ledger supplies the anchor; `CheckpointReconciler` still applies the ownersh
 
 - **First-batch window.** If both stores are lost after a shard's first commit but before STARTED is written, the shard replays from its planned start. That duplicates records but does not lose any still retained by DynamoDB.
 - **Mark interval.** A rewind to a point after the latest mark goes unnoticed. Unclean leader election must be disabled and replication sized so that this requires an operator action, not a broker failure.
-- **Two connector instances.** A writer fences all earlier writers first and reads second. The last one to open therefore always holds the current ledger, even an old instance that starts late, and the others' next commit fails. No state is overwritten, but an old instance can still interrupt the right one. A fenced instance must stop rather than reopen in a loop.
+- **Two connector instances.** A writer fences all earlier writers first and reads second. The last one to open therefore always holds the current ledger, even an old instance that starts late, and the others' next commit fails. No state is overwritten, but an old instance can still interrupt the right one. A fenced instance stops and fails the connector rather than reopen in a loop. Its tasks keep reading the shards they have, but no new shard starts until an operator restarts the connector, so this failure needs an alert.
 - **Task restarts.** Publishing new shards through task configs restarts the connector's tasks, and shard turnover makes that frequent. Batching helps; the cost must be measured.
 - **Growth.** `FixedSlotOwnershipValidator` currently requires every past shard to stay in the manifest forever. A pruning rule is needed: for example, drop a FINISHED shard once all its children are FINISHED and DynamoDB no longer lists it.
 - **Trust.** Anyone who can write to the ledger topic can forge state. ACLs must limit it to the connector and the `init` command.
-- **Unknown parents.** On the first discovery, a parent DynamoDB no longer lists is accepted as expired, because `TRIM_HORIZON` never promised its records. Later, the same thing means a shard was missed and the connector must halt. A parent counts as gone only when two complete listings lack it. That guards against one stale listing; it is not proof.
+- **Unknown parents.** On the first discovery, a parent DynamoDB no longer lists is accepted as expired, because `TRIM_HORIZON` never promised its records. Later, the same thing means a shard was missed and the connector must halt. A parent counts as gone only when two complete listings show the child and lack the parent. That guards against one stale listing; it is not proof.
 - **Late first read.** A planned shard that waits too long can lose its oldest records before it is read, and `TRIM_HORIZON` then starts at the next one without an error. Only the retention bound can catch this.
 
 ## Not solved here
@@ -108,7 +108,7 @@ The ledger supplies the anchor; `CheckpointReconciler` still applies the ownersh
 2. **Done:** ledger reader and fenced writer, and witness offsets from `StoredCheckpointReader`. `ShardLedgerProbe` tests stale, late and dead writers, open transactions and a recreated ledger topic on a real broker. Rewound offset and witness topics are covered only by unit tests of the recovery rules.
 3. **Done:** the `init` command and startup checks, tested on a real broker including a recreated witness topic. Replication and ACLs are not checked.
 4. **Done:** `TRIM_HORIZON` starts, including shards that never held a record, and `ShardDiscovery`, which lists shards and plans new ones after their parents.
-5. A coordinator in the connector that joins these: record witnesses in the ledger, discover, commit plans, publish task configs, and stop when fenced or when history was missed. Test it live with the in-memory stream, including a rollover during a crash.
+5. **Done, test plugin only:** `LedgerCoordinator` records witnesses in the ledger, discovers shards, commits plans, then publishes task configs. It stops when fenced or when history was missed. `LedgerSlot` checks a task's assignment against the ledger and applies the recovery rules. The [live rollover fixture](../tests/connect-eos/live-reader.md#shard-rollover) covers crashes and a takeover. Still open: adding the ledger settings to the sealed profile.
 6. Retention bound, then review before any AWS test.
 
 ## Open question

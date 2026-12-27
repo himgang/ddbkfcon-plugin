@@ -1,0 +1,269 @@
+"""Shard rollover through the real ledger, with crashes at the two hand-over points and a ledger takeover."""
+import json
+import os
+from pathlib import Path
+import signal
+import socket
+import struct
+import subprocess
+import time
+from urllib.error import URLError
+
+from connect_eos_env import worker_environment
+from connect_eos_live_reader import STREAM, stage, text, unescape, url
+from connect_eos_rest import ConnectRest
+
+NAME = 'ledger-rollover'
+TOPIC, WITNESS, OFFSETS, LEDGER = (f'{NAME}-{kind}' for kind in ('output', 'witness', 'offsets', 'ledger'))
+CLASS = 'org.example.ddbkfcon.connector.LedgerRolloverFixture'
+CONFIG = {'name': NAME, 'connector.class': CLASS, 'tasks.max': '2', 'transforms': '', 'errors.tolerance': 'none',
+          'exactly.once.support': 'required', 'transaction.boundary': 'poll', 'stream.incarnation': STREAM,
+          'topic': TOPIC, 'witness.topic': WITNESS, 'ledger.topic': LEDGER}
+# Stream shard IDs are at least 28 characters.
+A, B, C, D, E = (f'shardId-{0:020d}-{letter}' for letter in 'abcde')
+PARENTS = {C: A, D: A, E: B}
+RECORDS = 3
+
+
+def check_output(rows, expected):
+    """Exactly these record counts per shard, in order, with every child after its parent's last record."""
+    seen = {}
+    for _, value in rows:
+        shard, index = json.loads(value)['after']['id']['data'].split('/')
+        if int(index) != seen.get(shard, 0) + 1:
+            raise AssertionError(f'Lost, duplicated or reordered record {shard}/{index}')
+        parent = PARENTS.get(shard)
+        if parent and seen.get(parent) != RECORDS:
+            raise AssertionError(f'{shard} was read before {parent} finished')
+        seen[shard] = int(index)
+    if seen != expected:
+        raise AssertionError(f'Unexpected record counts: {seen!r}')
+
+
+def chains(rows):
+    """Independent v1 parse: the checkpoints of each shard, checked as an unbroken chain that ends at most once."""
+    result = {}
+    for key, value in rows:
+        size = struct.unpack('>I', key[:4])[0]
+        shard = key[size + 8:].decode()
+        if key != text(STREAM) + text(shard) or not value.startswith(b'W\x01C\x01' + key):
+            raise AssertionError(f'Unexpected witness: {key!r}, {value!r}')
+        at = 4 + len(key)
+        kind, position = value[at], at + 2
+        for _ in range(2):
+            position += 4 + struct.unpack('>I', value[position:position + 4])[0]
+        end = position + 8
+        generation = struct.unpack('>q', value[position:end])[0]
+        chain = result.setdefault(shard, [])
+        if value[end:] != (b'\x02' + chain[-1][0] if chain else b'\x01'):
+            raise AssertionError(f'Broken witness chain for {shard}')
+        if chain and (chain[-1][1] != 1 or generation < chain[-1][2]):
+            raise AssertionError(f'Witness after SHARD_END or an older generation for {shard}')
+        chain.append((value[2:end], kind, generation))
+    return result
+
+
+def exercise(root, kafka, work, broker, cluster, spawn, run, exited, broker_process):
+    work = Path(work).resolve()
+    bootstrap = f'127.0.0.1:{broker}'
+    plugins = stage(root, kafka, work, run, NAME, 'LedgerRolloverFixture')
+    classpath = f'{kafka}/libs/*:{plugins / NAME}/*'
+    for topic, options in ((TOPIC, []), (WITNESS, ['retention.ms=-1', 'retention.bytes=-1']),
+                           (OFFSETS, ['cleanup.policy=compact']), (LEDGER, ['cleanup.policy=compact'])):
+        run(['timeout', '-k', '5s', '30s', kafka + '/bin/kafka-topics.sh', '--bootstrap-server', bootstrap,
+             '--create', '--topic', topic, '--partitions', '1', '--replication-factor', '1',
+             *(arg for option in options for arg in ('--config', option))])
+    gates = work / 'gates'
+    gates.mkdir()
+    env = {k: v for k, v in worker_environment(os.environ).items() if not k.startswith('DDBKFCON_')}
+    env |= {'DDBKFCON_LIVE_BOOTSTRAP': bootstrap, 'DDBKFCON_LIVE_DIR': str(gates)}
+    with socket.socket() as s:
+        s.bind(('127.0.0.1', 0))
+        port = s.getsockname()[1]
+    properties = work / 'worker.properties'
+    properties.write_text(f'''bootstrap.servers={bootstrap}
+group.id={NAME}-group
+config.storage.topic={NAME}-configs
+offset.storage.topic={OFFSETS}
+status.storage.topic={NAME}-status
+config.storage.replication.factor=1
+offset.storage.replication.factor=1
+status.storage.replication.factor=1
+offset.storage.partitions=1
+status.storage.partitions=1
+key.converter=org.apache.kafka.connect.converters.ByteArrayConverter
+value.converter=org.apache.kafka.connect.converters.ByteArrayConverter
+exactly.once.source.support=enabled
+listeners=http://127.0.0.1:{port}
+rest.advertised.host.name=127.0.0.1
+plugin.path={plugins}
+plugin.discovery=service_load
+topic.creation.enable=false
+''')
+    connector = work / 'connector.properties'
+    connector.write_text(''.join(f'{key}={value}\n' for key, value in CONFIG.items()))
+
+    def java(main, *args):
+        output = work / 'java.out'
+        with output.open('w') as stream:
+            run(['timeout', '-k', '5s', '60s', 'java', '-cp', classpath, 'org.example.ddbkfcon.' + main, *args],
+                stdout=stream)
+        return output.read_text().splitlines()
+
+    ledger_id = next(line.removeprefix('ledger.id=') for line in java(
+        'coordination.LedgerInit', str(properties), str(connector), '--confirm-first-start')
+        if line.startswith('ledger.id='))
+
+    def ledger(action='read'):
+        rows = [line.split()[1:] for line in java('connector.LedgerRolloverFixture$Tool', bootstrap, ledger_id, action)
+                if line.startswith('ENTRY ')]
+        return {row[0]: tuple(row[1:]) for row in rows}
+
+    request = ConnectRest(port).request
+    base = '/connectors/' + NAME
+
+    def start_worker():
+        with (work / 'worker.log').open('a') as log:
+            return spawn([kafka + '/bin/connect-distributed.sh', str(properties)], stdout=log,
+                         stderr=subprocess.STDOUT, env=env)
+
+    def wait(check, label, *, worker_may_exit=False):
+        deadline, last = time.monotonic() + 90, None
+        while time.monotonic() < deadline:
+            if exited(broker_process) or not worker_may_exit and exited(worker):
+                raise AssertionError('Worker or broker exited waiting for ' + label)
+            try:
+                if last := check():
+                    return last
+            except (URLError, TimeoutError) as error:
+                last = error
+            time.sleep(.5)
+        print('\n'.join((work / 'worker.log').read_text().splitlines()[-60:]), flush=True)
+        raise AssertionError(f'Timed out waiting for {label}: {last!r}')
+
+    def read(topic):
+        path = work / f'read-{topic}'
+        with path.open('w') as output:
+            run(['timeout', '-k', '5s', '30s', kafka + '/bin/kafka-console-consumer.sh', '--bootstrap-server', bootstrap,
+                 '--topic', topic, '--from-beginning', '--timeout-ms', '2500',
+                 '--consumer-property', 'isolation.level=read_committed',
+                 '--property', 'print.key=true', '--property', 'key.separator=\t',
+                 '--property', 'key.deserializer=org.apache.kafka.common.serialization.BytesDeserializer',
+                 '--property', 'value.deserializer=org.apache.kafka.common.serialization.BytesDeserializer'],
+                stdout=output)
+        return [tuple(map(unescape, line.split(b'\t', 1))) for line in path.read_bytes().splitlines()]
+
+    def counts():
+        result = {}
+        for _, value in read(TOPIC):
+            shard = json.loads(value)['after']['id']['data'].split('/')[0]
+            result[shard] = result.get(shard, 0) + 1
+        return result
+
+    def events():
+        path = gates / 'events'
+        return path.read_text().splitlines() if path.exists() else []
+
+    def assignments():
+        rows = {task['id']['task']: task['config']['assigned.shards'] for task in request(base + '/tasks')}
+        return rows.get(0), rows.get(1)
+
+    def running():
+        status = request(base + '/status')
+        rows = [status['connector'], *status['tasks']]
+        if any(row['state'] == 'FAILED' for row in rows):
+            raise AssertionError(f'Failed: {status!r}')
+        return len(rows) == 3 and all(row['state'] == 'RUNNING' for row in rows)
+
+    def expect_ledger(expected, label):
+        actual = ledger()
+        if actual != expected:
+            raise AssertionError(f'Unexpected ledger {label}: {actual!r}')
+
+    def finished(shard):
+        return chains(read(WITNESS)).get(shard, [(None, 0, 0)])[-1][1] == 2
+
+    def kill():
+        os.killpg(worker.pid, signal.SIGKILL)
+        deadline = time.monotonic() + 10
+        while not exited(worker):
+            if time.monotonic() > deadline:
+                raise AssertionError('Worker survived SIGKILL')
+            time.sleep(.1)
+
+    worker = start_worker()
+    info = wait(lambda: request('/', timeout=2), 'worker identity')
+    if info.get('version') != '3.9.1' or info.get('kafka_cluster_id') != cluster:
+        raise AssertionError(f'Unexpected worker identity: {info!r}')
+    request('/connectors', 'POST', {'name': NAME, 'config': {**CONFIG, 'ledger.id': ledger_id}}, timeout=60)
+    wait(lambda: running() and assignments() == (A, B), 'discovered roots in task configs')
+    wait(lambda: running() and counts() == {A: 2, B: 2}, 'first records of both roots')
+    a, b = ('0', 'STARTED', '1', 'null'), ('1', 'STARTED', '1', 'null')
+    wait(lambda: ledger() == {A: a, B: b}, 'both roots STARTED in the ledger')
+    print('ROLLOVER: first discovery planned and started both roots', flush=True)
+
+    # Crash 1: the parent's SHARD_END is committed, but the held coordinator has not recorded it.
+    (gates / 'hold-listing').touch()
+    wait(lambda: 'HELD' in events(), 'a held coordinator')
+    (gates / f'split-{A}').touch()
+    wait(lambda: finished(A), 'a committed SHARD_END')
+    expect_ledger({A: a, B: b}, 'before crash 1')
+    kill()
+    print('CRASH 1: SHARD_END committed, ledger still STARTED', flush=True)
+
+    # Crash 2: the worker halts itself after committing the children to the ledger, before telling Connect.
+    (gates / 'crash-on-plan').touch()
+    (gates / 'hold-listing').unlink()
+    worker = start_worker()
+    wait(lambda: exited(worker), 'the worker to halt after planning', worker_may_exit=True)
+    planned = {A: ('0', 'FINISHED', '1', 'null'), B: b,
+               C: ('0', 'PLANNED', '2', A), D: ('0', 'PLANNED', '2', A)}
+    expect_ledger(planned, 'after crash 2')
+    if (gates / 'crash-on-plan').exists() or any(line.startswith((C, D)) for line in events()):
+        raise AssertionError('The worker did not stop between planning and publication')
+    print('CRASH 2: children planned in the ledger, never published', flush=True)
+
+    worker = start_worker()
+    wait(lambda: running() and assignments() == (f'{C},{D}', B), 'children published from the ledger')
+    after_split = {A: 3, B: 2, C: 3, D: 3}
+    wait(lambda: running() and counts() == after_split, 'all records of both children')
+    check_output(read(TOPIC), after_split)
+    started = {**planned, C: ('0', 'STARTED', '2', A), D: ('0', 'STARTED', '2', A)}
+    wait(lambda: ledger() == started, 'both children STARTED')
+
+    # Another instance takes the ledger. The connector must fail instead of planning, and nothing may be lost.
+    if ledger('take') != started:
+        raise AssertionError('The new ledger owner saw different entries')
+    (gates / f'split-{B}').touch()
+    status = wait(lambda: (s := request(base + '/status'))['connector']['state'] == 'FAILED' and s, 'a fenced connector')
+    if 'another instance took over' not in status['connector'].get('trace', ''):
+        raise AssertionError(f'Unexpected connector failure: {status!r}')
+    wait(lambda: finished(B), 'the running task to finish its shard')
+    time.sleep(2)
+    expect_ledger(started, 'after the takeover')
+    if any(line.startswith(E) for line in events()):
+        raise AssertionError('A fenced connector released a child')
+    print('FENCED: the connector failed and planned nothing', flush=True)
+
+    kill()
+    worker = start_worker()
+    # Connect reports the old FAILED status until the restarted connector replaces it.
+    wait(lambda: request(base + '/status')['connector']['state'] == 'RUNNING', 'a restarted connector')
+    final = {**after_split, B: 3, E: 3}
+    wait(lambda: running() and counts() == final, 'recovery after the takeover')
+    wait(running, 'healthy connector and tasks')
+    check_output(read(TOPIC), final)
+    done = {**started, B: ('1', 'FINISHED', '1', 'null'), E: ('1', 'STARTED', '3', B)}
+    wait(lambda: ledger() == done, 'the final ledger')
+    history = chains(read(WITNESS))
+    if {shard: chain[-1][1] for shard, chain in history.items()} != {
+            A: 2, B: 2, C: 1, D: 1, E: 1}:
+        raise AssertionError(f'Unexpected final checkpoints: {history!r}')
+    offsets = sorted(({'partition': {'partition': '1.' + url(STREAM.encode()) + '.' + url(shard.encode())},
+                       'offset': {'checkpoint': url(chain[-1][0])}} for shard, chain in history.items()), key=str)
+    wait(lambda: sorted(request(base + '/offsets')['offsets'], key=str) == offsets, 'offsets matching the witnesses')
+    if any(line.split()[2] != 'TRIM_HORIZON' for line in events()
+           if line.startswith(tuple(PARENTS)) and line.split()[3] == '1'):
+        raise AssertionError('A child did not start at the trim horizon')
+    print('PASS: shard rollover through the ledger survived crashes before recording and before publishing, and a '
+          'ledger takeover; every record once, children after parents', flush=True)

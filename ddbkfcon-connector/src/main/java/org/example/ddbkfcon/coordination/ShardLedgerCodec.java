@@ -98,7 +98,7 @@ public final class ShardLedgerCodec {
     /** Decodes a ledger record whose shard is not known in advance; the key must name the same shard. */
     static Entry decodeRecord(byte[] key, byte[] value) {
         require(key != null, "ledger record has no key");
-        return decodeEntry(value, read(key, MAX_BYTES, in -> new Shard(readText(in), readText(in))));
+        return decodeEntry(value, decodeKey(key));
     }
 
     public static Entry decodeEntry(byte[] bytes, Shard expectedShard) {

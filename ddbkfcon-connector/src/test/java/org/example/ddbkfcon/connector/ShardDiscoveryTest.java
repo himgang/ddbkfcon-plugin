@@ -65,6 +65,9 @@ public class ShardDiscoveryTest {
         assertEquals(plan(Map.of(), full, stale).waiting(), Set.of("child"));
         assertEquals(plan(Map.of(), full, stale).ready(), List.of());
         assertEquals(ids(plan(Map.of(), stale, full).ready()), List.of("parent"));
+        // A listing from before the child existed does not confirm that its parent is gone.
+        assertEquals(plan(Map.of(), List.of(), stale).waiting(), Set.of("child"));
+        assertEquals(plan(Map.of(), List.of(), stale).ready(), List.of());
         var listing = listing(full);
         assertThrows(IllegalArgumentException.class, () -> ShardDiscovery.plan(INIT, Map.of(), listing, listing, 4));
     }

@@ -88,23 +88,23 @@ def check_witnesses(rows, batches):
         raise AssertionError(f'Unexpected witness records: {rows!r}')
 
 
-def stage(root, kafka, work, run):
+def stage(root, kafka, work, run, name=NAME, fixture='LiveReaderFixture'):
     target = Path(root) / 'ddbkfcon-connector' / 'target'
     project = target / 'ddbkfcon-connector-0.1.0-SNAPSHOT.jar'
     with ZipFile(project) as production:
-        if any('LiveReaderFixture' in entry for entry in production.namelist()):
+        if any(fixture in entry for entry in production.namelist()):
             raise AssertionError('Fixture leaked into the production artifact')
-    plugin = work / 'plugins' / NAME
+    plugin = work / 'plugins' / name
     plugin.mkdir(parents=True)
     for path in dict.fromkeys([str(project), *fixture_jars((target / 'runtime-classpath.txt').read_text())]):
         (plugin / Path(path).name).symlink_to(Path(path).resolve(strict=True))
     classes = work / 'fixture-classes'
     service = classes / 'META-INF/services/org.apache.kafka.connect.source.SourceConnector'
     service.parent.mkdir(parents=True)
-    service.write_text(CONNECTOR + '\n')
+    service.write_text(f'org.example.ddbkfcon.connector.{fixture}\n')
     run(['timeout', '-k', '5s', '60s', 'javac', '-cp', f'{kafka}/libs/*:{plugin}/*', '-d', str(classes),
-         str(Path(root) / 'tests/connect-eos/LiveReaderFixture.java')])
-    run(['timeout', '-k', '5s', '30s', 'jar', 'cf', str(plugin / 'live-reader-fixture.jar'), '-C', str(classes), '.'])
+         str(Path(root) / f'tests/connect-eos/{fixture}.java')])
+    run(['timeout', '-k', '5s', '30s', 'jar', 'cf', str(plugin / 'live-fixture.jar'), '-C', str(classes), '.'])
     return plugin.parent
 
 

@@ -31,6 +31,10 @@ public final class CheckpointWireCodec {
         return write(out -> writeShard(out, shard));
     }
 
+    static Shard decodeKey(byte[] key) {
+        return read(key, 2 * (Integer.BYTES + MAX_TEXT_BYTES), in -> new Shard(readText(in), readText(in)));
+    }
+
     /** V1: type, version, shard (two strings), kind, position tag and optional sequence,
      * batch ID, generation (signed big-endian 64-bit). Strings carry 32-bit UTF-8 byte lengths. */
     public static byte[] encodeCheckpoint(Checkpoint checkpoint) {

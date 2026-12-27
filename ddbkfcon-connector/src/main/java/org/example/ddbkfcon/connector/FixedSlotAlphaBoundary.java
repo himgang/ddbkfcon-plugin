@@ -20,10 +20,10 @@ import org.example.ddbkfcon.coordination.SealedAlphaProfileValidator.VerifiedFre
 final class FixedSlotAlphaBoundary {
     private FixedSlotAlphaBoundary() {}
 
-    private static final String PROFILE = "alpha.profile";
-    private static final String SLOT = "alpha.slot";
-    private static final String GENERATION = "alpha.generation";
-    private static final String SHARDS = "assigned.shards";
+    static final String PROFILE = "alpha.profile";
+    static final String SLOT = "alpha.slot";
+    static final String GENERATION = "alpha.generation";
+    static final String SHARDS = "assigned.shards";
 
     record WorkerLaunch(List<Property> raw, List<Property> effective, String version, String clusterId,
                         Map<String, String> artifacts) {}

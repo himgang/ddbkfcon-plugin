@@ -17,7 +17,21 @@ Every poll rebuilds the recovery cut from Kafka: Connect's stored offset and the
 
 Before the post-commit case starts its worker, `StoredCheckpointProbe` runs that reader against real transactions. Another producer's open transaction hides a committed witness from `read_committed` consumers; the reader must report it as unavailable, leave unrelated shards readable, and ignore an aborted successor. `ShardLedgerProbe` then checks the [shard ledger](../../docs/shard-ledger.md) writer: a stale, late or dead writer cannot overwrite newer entries. It also runs the `init` command and the startup checks.
 
+## Shard rollover
+
+```sh
+CONNECT_LEDGER_ROLLOVER_ONLY=1 bash scripts/test-connect-eos.sh --docker
+```
+
+`LedgerRolloverFixture` joins the ledger, discovery and reader. The runner creates the ledger with the real `init` command, then starts a stream of two roots. One root splits into two children and the other later gets one child.
+
+- **Crash 1:** the worker is killed after a parent's `SHARD_END` commits but before the ledger records it.
+- **Crash 2:** the worker halts after the ledger holds the children but before Connect is told to publish them.
+- **Takeover:** another instance opens the ledger. The connector must fail without planning the next child, while its running tasks finish their shards. A restart then recovers.
+
+The runner checks that every record is committed once, that children come after their parents, and that the witness chains, ledger entries and REST offsets agree.
+
 ## Limits
 
 - Source data, worker pins, ownership, freshness and retention evidence are synthetic. The head attestation is built from the observations it approves, so it is not evidence of a trustworthy authority.
-- There is no parent/child shard, retention expiry, stale-writer or real DynamoDB Streams coverage.
+- There is no retention expiry, stale-writer or real DynamoDB Streams coverage.
