@@ -185,9 +185,13 @@ auto.create.topics.enable=false
             from connect_eos_live_reader import exercise
             exercise(root, kafka, work, broker, cluster, spawn, run, exited, child, precommit=live_precommit)
             raise SystemExit(0)
-        if os.environ.get('CONNECT_LEDGER_ROLLOVER_ONLY') == '1':
+        rollover = os.environ.get('CONNECT_LEDGER_ROLLOVER_ONLY') == '1'
+        frozen = os.environ.get('CONNECT_LEDGER_FROZEN_WORKER_ONLY') == '1'
+        if rollover and frozen:
+            raise SystemExit('Select one ledger case')
+        if rollover or frozen:
             from connect_eos_ledger_rollover import exercise
-            exercise(root, kafka, work, broker, cluster, spawn, run, exited, child)
+            exercise(root, kafka, work, broker, cluster, spawn, run, exited, child, frozen=frozen)
             raise SystemExit(0)
         transfer = os.environ.get('CONNECT_MULTI_TASK_TRANSFER_ONLY') == '1'
         restart = os.environ.get('CONNECT_MULTI_TASK_RESTART_ONLY') == '1'

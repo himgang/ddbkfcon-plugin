@@ -75,7 +75,7 @@ public final class SealedAlphaProfileValidator {
         expect(connector, "errors.tolerance", "none");
         expect(connector, "exactly.once.support", "required");
         expect(connector, "transaction.boundary", "poll");
-        expect(connector, "stream.incarnation", pins.streamIncarnation());
+        expect(connector, "stream.arn", pins.streamIncarnation());
         expect(connector, "topic", pins.dataTopic());
         expect(connector, "witness.topic", pins.witnessTopic());
         if (pins.ledger() == null) {
@@ -84,6 +84,7 @@ public final class SealedAlphaProfileValidator {
         } else {
             expect(connector, "ledger.topic", pins.ledger().topic());
             expect(connector, "ledger.id", pins.ledger().ledgerId());
+            LedgerDeployment.requireSize(worker.get("producer.max.request.size"), "producer.max.request.size");
         }
         return new Profile(pins, worker, connector);
     }

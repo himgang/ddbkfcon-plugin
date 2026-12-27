@@ -25,14 +25,15 @@ import org.testng.annotations.Test;
 public class SourceConfigTest {
     private static Map<String, String> validProperties() {
         return new HashMap<>(Map.of(
-                SourceConfig.STREAM_ARN_CONFIG, "arn:example:stream",
-                SourceConfig.AWS_REGION_CONFIG, "us-east-1",
-                SourceConfig.DESTINATION_TOPIC_CONFIG, "events"));
+                SourceConfig.STREAM_ARN_CONFIG, "arn:aws:dynamodb:us-east-1:123456789012:table/t/stream/2026-01-01T00:00:00.000",
+                SourceConfig.TOPIC_CONFIG, "events", SourceConfig.WITNESS_TOPIC_CONFIG, "witness",
+                SourceConfig.LEDGER_TOPIC_CONFIG, "ledger", SourceConfig.LEDGER_ID_CONFIG, "ledger-1",
+                SourceConfig.WORKER_FINGERPRINT_CONFIG, "0a".repeat(32)));
     }
 
     @Test
-    public void definesExactlyThreeExplicitProperties() {
-        assertEquals(Set.of("stream.arn", "aws.region", "destination.topic"),
+    public void definesExactlyTheExplicitProperties() {
+        assertEquals(Set.of("stream.arn", "topic", "witness.topic", "ledger.topic", "ledger.id", "worker.fingerprint"),
                 SourceConfig.configDef().configKeys().keySet());
     }
 
@@ -52,6 +53,23 @@ public class SourceConfigTest {
                 assertThrows(ConfigException.class, () -> SourceConfig.configDef().parse(properties));
             }
             properties.put(key, null);
+            assertThrows(ConfigException.class, () -> SourceConfig.configDef().parse(properties));
+        }
+    }
+
+    @Test
+    public void rejectsMalformedArnsAndFingerprints() {
+        for (var arn : new String[] {"arn:example:stream", "arn:aws:dynamodb:us-east-1:123456789012:table/t",
+                "arn:aws:dynamodb::123456789012:table/t/stream/x", "arn:aws:kinesis:us-east-1:123456789012:stream/x",
+                "arn:aws:dynamodb:us-east-1:123456789012:table/t/stream/x/y"}) {
+            var properties = validProperties();
+            properties.put(SourceConfig.STREAM_ARN_CONFIG, arn);
+            assertThrows(ConfigException.class, () -> SourceConfig.configDef().parse(properties));
+        }
+        assertEquals(StreamsClients.region("arn:aws-cn:dynamodb:cn-north-1:123456789012:table/t/stream/x"), "cn-north-1");
+        for (var fingerprint : new String[] {"0a", "0A".repeat(32), "0a".repeat(33)}) {
+            var properties = validProperties();
+            properties.put(SourceConfig.WORKER_FINGERPRINT_CONFIG, fingerprint);
             assertThrows(ConfigException.class, () -> SourceConfig.configDef().parse(properties));
         }
     }

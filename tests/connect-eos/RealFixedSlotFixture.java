@@ -37,7 +37,7 @@ public final class RealFixedSlotFixture extends SourceConnector {
     static final Map<String, String> CONNECTOR = Map.of(
             "name", NAME, "connector.class", DdbSourceConnector.class.getName(), "tasks.max", "2",
             "transforms", "", "errors.tolerance", "none", "exactly.once.support", "required",
-            "transaction.boundary", "poll", "stream.incarnation", STREAM, "topic", TOPIC, "witness.topic", WITNESS);
+            "transaction.boundary", "poll", "stream.arn", STREAM, "topic", TOPIC, "witness.topic", WITNESS);
     // These are deliberately synthetic pins/attestations, NOT measurements of the actual worker.
     private static final Map<String, String> SYNTHETIC_WORKER = Map.of(
             "bootstrap.servers", "127.0.0.1:1", "group.id", "synthetic-group",

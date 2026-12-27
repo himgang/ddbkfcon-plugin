@@ -25,7 +25,7 @@ STREAM = 'synthetic-fixed-slot-v1'
 CONNECTOR = 'org.example.ddbkfcon.connector.RealFixedSlotFixture'
 CONFIG = {'name': NAME, 'connector.class': CONNECTOR, 'tasks.max': '2', 'transforms': '',
           'errors.tolerance': 'none', 'exactly.once.support': 'required', 'transaction.boundary': 'poll',
-          'stream.incarnation': STREAM, 'topic': TOPIC, 'witness.topic': WITNESS}
+          'stream.arn': STREAM, 'topic': TOPIC, 'witness.topic': WITNESS}
 SHARDS = ('synthetic-a', 'synthetic-b')
 EXPECTED = [({'partition': f'{STREAM}/{shard}'}, {'sequence_number': str(900719925474099300 + i)})
             for i, shard in enumerate(SHARDS, 1)]

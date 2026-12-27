@@ -50,7 +50,7 @@ public final class LiveReaderFixture extends SourceConnector {
     private static final Map<String, String> CONNECTOR = Map.of(
             "name", "live-reader", "connector.class", DdbSourceConnector.class.getName(), "tasks.max", "2",
             "transforms", "", "errors.tolerance", "none", "exactly.once.support", "required",
-            "transaction.boundary", "poll", "stream.incarnation", STREAM, "topic", TOPIC, "witness.topic", WITNESS);
+            "transaction.boundary", "poll", "stream.arn", STREAM, "topic", TOPIC, "witness.topic", WITNESS);
     private static final Map<String, String> SYNTHETIC_WORKER = Map.of(
             "bootstrap.servers", "127.0.0.1:1", "group.id", "synthetic-group",
             "config.storage.topic", "synthetic-config", "offset.storage.topic", "synthetic-offset",

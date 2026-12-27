@@ -37,8 +37,8 @@ import software.amazon.awssdk.services.dynamodb.streams.DynamoDbStreamsClient;
 /** Test-only plugin joining the ledger coordinator, shard discovery and SDK reader in a live worker.
  *
  * <p>Real: the ledger and its init record, topic identities, stored offsets, witnesses, task publication,
- * fencing, the age bound on unread changes, and the sealed worker, connector and ledger settings.
- * Synthetic: the stream, the artifact digests, and the claim that no launch override changed the worker file. */
+ * fencing, the age bound on unread changes, and the sealed worker, connector and ledger settings, checked
+ * against the running worker's settings file and JAR files. Synthetic: the stream. */
 public final class LedgerRolloverFixture extends SourceConnector {
     private static final String NAME = "ledger-rollover";
     private static final String STREAM =
@@ -47,12 +47,13 @@ public final class LedgerRolloverFixture extends SourceConnector {
     private static final String WITNESS = NAME + "-witness";
     private static final String LEDGER = NAME + "-ledger";
     private static final LedgerDeployment.Settings SETTINGS = new LedgerDeployment.Settings(
-            NAME, STREAM, 2, NAME + "-offsets", WITNESS, LEDGER);
+            NAME, STREAM, 2, TOPIC, NAME + "-offsets", WITNESS, LEDGER);
     private static final Duration TIMEOUT = Duration.ofSeconds(30);
     private static final Instant CREATED = System.getenv("DDBKFCON_LIVE_CREATED") == null ? null
             : Instant.ofEpochMilli(Long.parseLong(System.getenv("DDBKFCON_LIVE_CREATED")));
     private static final int RECORDS = 3;
     private static final int PAGE = 2;
+    private static final int LARGE = 400_000;
     /** Child to parent. The children of a root appear, and the root closes, when its gate file exists. */
     private static final Map<String, String> PARENTS = Map.of("shardId-00000000000000000000-c", "shardId-00000000000000000000-a", "shardId-00000000000000000000-d", "shardId-00000000000000000000-a", "shardId-00000000000000000000-e", "shardId-00000000000000000000-b");
     /** The ledger ID is added from the runner's pin. */
@@ -64,7 +65,7 @@ public final class LedgerRolloverFixture extends SourceConnector {
             Map.entry("errors.tolerance", "none"),
             Map.entry("exactly.once.support", "required"),
             Map.entry("transaction.boundary", "poll"),
-            Map.entry("stream.incarnation", STREAM),
+            Map.entry("stream.arn", STREAM),
             Map.entry("topic", TOPIC),
             Map.entry("witness.topic", WITNESS),
             Map.entry("ledger.topic", LEDGER));
@@ -84,19 +85,9 @@ public final class LedgerRolloverFixture extends SourceConnector {
         }
     }
 
-    /** The settings this worker was really started with. */
-    private static Map<String, String> worker() {
-        var settings = new Properties();
-        try (var reader = Files.newBufferedReader(Path.of(System.getenv("DDBKFCON_LIVE_WORKER")))) {
-            settings.load(reader);
-        } catch (IOException e) {
-            throw new ConnectException(e);
-        }
-        return settings.stringPropertyNames().stream().collect(Collectors.toMap(key -> key, settings::getProperty));
-    }
-
     private static Deployment deployment() {
-        return new Deployment(worker().get("group.id"), NAME, worker().get("offset.storage.topic"), STREAM);
+        var worker = RunningWorker.current().settings();
+        return new Deployment(worker.get("group.id"), NAME, worker.get("offset.storage.topic"), STREAM);
     }
 
     /** Only the plugin class differs from the sealed connector settings. */
@@ -110,6 +101,8 @@ public final class LedgerRolloverFixture extends SourceConnector {
     }
 
     @Override public void start(Map<String, String> properties) {
+        // The production client must load inside a plugin class loader. Building it contacts nothing.
+        StreamsClients.create(STREAM).close();
         var connect = context();
         var observed = new ConnectorContext() {
             @Override public void requestTaskReconfiguration() {
@@ -151,17 +144,20 @@ public final class LedgerRolloverFixture extends SourceConnector {
     }
 
     private static FixedSlotAlphaBoundary.Evidence evidence(Manifest manifest) {
-        var digests = Map.of("synthetic-artifact", "0".repeat(64));
-        var worker = FixedSlotAlphaBoundary.properties(worker());
+        var running = RunningWorker.current();
+        // Pinned by the runner, which computed it with the operator command.
+        var fingerprint = System.getenv("DDBKFCON_LIVE_FINGERPRINT");
+        var worker = FixedSlotAlphaBoundary.properties(running.settings());
         var cluster = System.getenv("DDBKFCON_LIVE_CLUSTER");
         // Pinned by the runner, not taken from the submitted config.
         var ledger = new Ledger(LEDGER, System.getenv("DDBKFCON_LIVE_LEDGER_ID"));
         var connector = new HashMap<>(CONNECTOR);
         connector.put("ledger.id", ledger.ledgerId());
+        connector.put("worker.fingerprint", fingerprint);
         var seal = SealedAlphaProfileValidator.seal(new Pins("synthetic-profile", cluster, STREAM, 2, TOPIC, WITNESS,
-                digests, ledger), worker, FixedSlotAlphaBoundary.properties(connector));
+                Map.of("worker", fingerprint), ledger), worker, FixedSlotAlphaBoundary.properties(connector));
         return new FixedSlotAlphaBoundary.Evidence(seal, new FixedSlotAlphaBoundary.WorkerLaunch(worker, worker,
-                AppInfoParser.getVersion(), cluster, digests),
+                AppInfoParser.getVersion(), cluster, Map.of("worker", running.fingerprint())),
                 new VerifiedFresh(seal), manifest, new PublishedHead(manifest),
                 manifest.slots().stream().flatMap(slot -> slot.shards().stream()).collect(Collectors.toSet()));
     }
@@ -244,6 +240,17 @@ public final class LedgerRolloverFixture extends SourceConnector {
             var parts = request.shardIterator().split(":");
             var shard = parts[0];
             int index = Integer.parseInt(parts[1]);
+            if (shard.equals("shardId-00000000000000000000-a") && Files.exists(file("hold-read"))) {
+                // An AWS call in flight: whatever it returns arrives after the hold, however long that is.
+                event("READING " + instance);
+                try {
+                    while (Files.exists(file("hold-read"))) Thread.sleep(50);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    throw software.amazon.awssdk.core.exception.AbortedException.create("stopped", e);
+                }
+                event("RETURNED " + instance);
+            }
             boolean closed = closed(shard);
             // A root keeps its last record back until it closes.
             int visible = PARENTS.containsKey(shard) || closed ? RECORDS : PAGE;
@@ -255,6 +262,13 @@ public final class LedgerRolloverFixture extends SourceConnector {
 
         private static Record record(String shard, int index) {
             var id = Map.of("id", AttributeValue.fromS(shard + "/" + index));
+            // Two images near DynamoDB's 400 KB item limit. JSON escaping makes each six times larger.
+            if (shard.equals("shardId-00000000000000000000-b") && index == 2) {
+                var large = Map.of("id", id.get("id"), "pad", AttributeValue.fromS("\u0001".repeat(LARGE)));
+                return Record.builder().eventID(shard + "/" + index).eventName(OperationType.MODIFY).dynamodb(
+                        StreamRecord.builder().sequenceNumber(sequence(shard, index)).approximateCreationDateTime(CREATED).keys(id)
+                                .oldImage(large).newImage(large).build()).build();
+            }
             return Record.builder().eventID(shard + "/" + index).eventName(OperationType.INSERT).dynamodb(
                     StreamRecord.builder().sequenceNumber(sequence(shard, index)).approximateCreationDateTime(CREATED).keys(id).newImage(id).build()).build();
         }

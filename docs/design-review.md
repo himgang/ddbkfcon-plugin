@@ -2,7 +2,7 @@
 
 Reviewed 2026-12-27, by the same author as most of the code. **It does not replace the independent review the release gates require.**
 
-**Verdict: not ready for AWS yet.** Recovery, rollover, takeover and the age bound work together on a real Kafka broker with a simulated stream. The blockers below are missing pieces, not known errors in that logic.
+**Verdict: not ready for AWS yet.** Recovery, rollover, takeover and the age bound work together on a real Kafka broker with a simulated stream. The blockers it found were missing pieces, not errors in that logic, and are closed locally. One piece remains.
 
 ## Fixed during this review
 
@@ -13,12 +13,24 @@ Reviewed 2026-12-27, by the same author as most of the code. **It does not repla
 | A task gave up after 30 seconds if the witness topic was too long to read, and halted for no reason | The first read gets 5 minutes |
 | The ledger topic and ID were outside the sealed profile | The profile pins them, and rejects ledger settings it does not expect |
 
-## Must be done before the AWS test
+## Blockers found, now closed locally
 
-1. **Nothing builds an AWS client.** Every client so far is a test double or points at an emulator. It needs a region, credentials, timeouts and retries. The public config names (`stream.arn`, `destination.topic`) also differ from the sealed ones (`stream.incarnation`, `topic`); one set must go.
-2. **A paused worker has not been tested against its replacement.** The design relies on Connect rejecting the old task's transaction. Freeze a worker, let another take over the same slot, then wake the first.
-3. **Large items can stop a shard for good.** An event can hold two images of an item of up to 400 KB each, before JSON overhead. That can exceed Kafka's default limit of about 1 MB. The task then fails on the same record until the age bound halts it. The producer and topic limits must be raised, checked at startup and tested.
-4. **No real evidence of what the worker runs.** The fixture reads the worker's settings file, but uses synthetic artifact digests and does not detect launch overrides. For a supervised test, the operator can verify these by hand and record it.
+| Blocker | Now |
+|---|---|
+| Nothing built an AWS client, and public and sealed setting names differed | `StreamsClients` takes the region from the stream ARN and credentials from the SDK's default chain, with timeouts and retries. Both use `stream.arn` and `topic` |
+| A paused worker was not tested against its replacement | A worker frozen during a read, replaced, then woken commits nothing (`CONNECT_LEDGER_FROZEN_WORKER_ONLY`) |
+| Large items could stop a shard for good | `init` and startup require 8 MiB for the data topic's `max.message.bytes` and the worker's `producer.max.request.size`. An event with two 400 KB images passes through a live worker |
+| No real evidence of what the worker runs | `RunningWorker` reads the launch command, settings file and loaded JAR files. A pinned `worker.fingerprint` must match |
+
+Limits of these fixes:
+
+- The client has only talked to a loopback server. Credentials and AWS behaviour are untested.
+- 8 MiB does not cover every possible item. One made of hundreds of thousands of tiny nested values can grow more than that as JSON. Such a shard halts.
+- The fingerprint catches mistakes, not someone who controls the host. It does not cover JVM options.
+
+## Still needed before the AWS test
+
+- **A plugin that can start.** The public connector still refuses to, by design. The test needs a separate supervised build that joins these parts with the real client, as the local fixture does with a simulated one.
 
 ## Measure during the AWS test
 

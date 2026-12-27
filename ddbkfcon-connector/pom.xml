@@ -5,6 +5,7 @@
   <properties><license.policy.root>${project.basedir}/..</license.policy.root></properties>
   <build><plugins><plugin><groupId>org.apache.maven.plugins</groupId><artifactId>maven-surefire-plugin</artifactId><configuration><forkedProcessTimeoutInSeconds>120</forkedProcessTimeoutInSeconds></configuration></plugin></plugins></build>
   <dependencies>
+    <dependency><groupId>software.amazon.awssdk</groupId><artifactId>apache5-client</artifactId><version>${aws.sdk.version}</version></dependency>
     <dependency><groupId>software.amazon.awssdk</groupId><artifactId>apache-client</artifactId><version>${aws.sdk.version}</version><scope>test</scope></dependency>
     <!-- Only the worker classes are needed: the existing test/provided dependencies supply their APIs.
          Exclude runtime REST/server transitives, which are unrelated to this isolated test. -->

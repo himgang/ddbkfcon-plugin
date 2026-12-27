@@ -13,9 +13,12 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.ExecutionException;
 import org.apache.kafka.clients.admin.Admin;
+import org.apache.kafka.clients.admin.AlterConfigOp;
+import org.apache.kafka.clients.admin.ConfigEntry;
 import org.apache.kafka.clients.admin.NewTopic;
 import org.apache.kafka.clients.producer.KafkaProducer;
 import org.apache.kafka.clients.producer.ProducerRecord;
+import org.apache.kafka.common.config.ConfigResource;
 import org.apache.kafka.common.serialization.ByteArraySerializer;
 import org.example.ddbkfcon.coordination.CheckpointWireCodec.*;
 import org.example.ddbkfcon.coordination.ShardLedger.*;
@@ -45,9 +48,9 @@ public final class ShardLedgerProbe {
     }
 
     private static String create(Admin admin, String topic) throws Exception {
-        admin.createTopics(List.of(new NewTopic(topic, Optional.of(1), Optional.of((short) 1))
-                .configs(Map.of("cleanup.policy", "compact")))).all().get();
-        return admin.describeTopics(List.of(topic)).allTopicNames().get().get(topic).topicId().toString();
+        // The creation result carries the ID; describing a topic this soon can fail.
+        return admin.createTopics(List.of(new NewTopic(topic, Optional.of(1), Optional.of((short) 1))
+                .configs(Map.of("cleanup.policy", "compact")))).topicId(topic).get().toString();
     }
 
     public static void main(String[] args) throws Exception {
@@ -110,18 +113,24 @@ public final class ShardLedgerProbe {
     private static void initCommand(Map<String, Object> client, String bootstrap) throws Exception {
         var directory = Files.createTempDirectory("ledger-init");
         var worker = Files.writeString(directory.resolve("worker.properties"),
-                "bootstrap.servers=" + bootstrap + "\noffset.storage.topic=init-offsets\ngroup.id=connect\n").toString();
+                "bootstrap.servers=" + bootstrap + "\noffset.storage.topic=init-offsets\ngroup.id=connect\n"
+                + "producer.max.request.size=" + LedgerDeployment.MAX_MESSAGE_BYTES + "\n").toString();
         var connector = Files.writeString(directory.resolve("connector.properties"), "name=ddb\ntasks.max=2\n"
-                + "stream.incarnation=stream\nwitness.topic=init-witness\nledger.topic=init-ledger\n").toString();
-        var settings = new LedgerDeployment.Settings("ddb", "stream", 2, "init-offsets", "init-witness", "init-ledger");
+                + "stream.arn=stream\ntopic=init-data\nwitness.topic=init-witness\nledger.topic=init-ledger\n").toString();
+        var settings = new LedgerDeployment.Settings("ddb", "stream", 2, "init-data", "init-offsets", "init-witness", "init-ledger");
         try (var admin = Admin.create(client)) {
             create(admin, "init-offsets");
             create(admin, "init-ledger");
+            admin.createTopics(List.of(new NewTopic("init-data", 1, (short) 1))).all().get();
             require(init(1, worker, connector).contains("not confirmed"), "missing witness topic was accepted");
             admin.createTopics(List.of(new NewTopic("init-witness", 1, (short) 1))).all().get();
+            require(init(1, worker, connector).contains("max.message.bytes"), "data topic with small messages was accepted");
+            admin.incrementalAlterConfigs(Map.of(new ConfigResource(ConfigResource.Type.TOPIC, "init-data"),
+                    List.of(new AlterConfigOp(new ConfigEntry("max.message.bytes",
+                            Integer.toString(LedgerDeployment.MAX_MESSAGE_BYTES)), AlterConfigOp.OpType.SET)))).all().get();
+            for (int i = 0; i < 50 && init(-1, worker, connector).contains("max.message.bytes"); i++) Thread.sleep(100);
             require(init(1, worker, connector).contains("init-witness must set"), "expiring witness topic was accepted");
             recreate(admin, "init-witness");
-
             require(init(0, worker, connector).contains("nothing was written"), "check did not pass");
             rejects("no init record", () -> LedgerDeployment.open(client, settings, "x", WAIT));
             // The failed open used the ledger only to fence; it must still count as unused.
@@ -142,7 +151,7 @@ public final class ShardLedgerProbe {
         var bytes = new ByteArrayOutputStream();
         var output = new PrintStream(bytes, true);
         int status = LedgerInit.run(args, output, output);
-        require(status == expected, "init returned " + status + ": " + bytes);
+        require(expected == -1 || status == expected, "init returned " + status + ": " + bytes);
         return bytes.toString();
     }
 

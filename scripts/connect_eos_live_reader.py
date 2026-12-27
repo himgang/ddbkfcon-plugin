@@ -23,7 +23,7 @@ SHARDS = ('shardId-00000000000000000001-0000000a', 'shardId-00000000000000000002
 CONNECTOR = 'org.example.ddbkfcon.connector.LiveReaderFixture'
 CONFIG = {'name': NAME, 'connector.class': CONNECTOR, 'tasks.max': '2', 'transforms': '',
           'errors.tolerance': 'none', 'exactly.once.support': 'required', 'transaction.boundary': 'poll',
-          'stream.incarnation': STREAM, 'topic': TOPIC, 'witness.topic': WITNESS}
+          'stream.arn': STREAM, 'topic': TOPIC, 'witness.topic': WITNESS}
 # The fixture's synthetic retention bound. Its records have no creation time, so witnesses repeat the bound.
 SINCE = int(time.time() * 1000)
 # Last handled record index and kind of each batch, for five records in pages of two.

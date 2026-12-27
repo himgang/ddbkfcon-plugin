@@ -28,14 +28,14 @@ import org.example.ddbkfcon.coordination.ShardLedger.Binding;
 import org.testng.annotations.Test;
 
 public class LedgerInitTest {
-    private static final Settings SETTINGS = new Settings("ddb", "stream", 2, "offsets", "witness", "ledger");
+    private static final Settings SETTINGS = new Settings("ddb", "stream", 2, "data", "offsets", "witness", "ledger");
     private static final Map<String, String> COMPACT = Map.of("cleanup.policy", "compact",
             "unclean.leader.election.enable", "false");
     private static final Map<String, String> WORKER = Map.of("bootstrap.servers", "localhost:1",
             "offset.storage.topic", "offsets", "security.protocol", "SSL", "group.id", "connect",
             "key.converter", "converter");
-    private static final Map<String, String> CONNECTOR = Map.of("name", "ddb", "stream.incarnation", "stream",
-            "tasks.max", "2", "witness.topic", "witness", "ledger.topic", "ledger");
+    private static final Map<String, String> CONNECTOR = Map.of("name", "ddb", "stream.arn", "stream",
+            "tasks.max", "2", "topic", "data", "witness.topic", "witness", "ledger.topic", "ledger");
 
     @Test
     public void bindsTheRealClusterAndTopicIds() {
@@ -58,7 +58,15 @@ public class LedgerInitTest {
         LedgerDeployment.bind(SETTINGS, "cluster", topics);
         assertTopicRejected("cleanup.policy", "offsets", 1, keepsAll);
         assertTopicRejected("cleanup.policy", "ledger", 1, keepsAll);
-        assertRejected("must differ", () -> new Settings("ddb", "stream", 2, "offsets", "ledger", "ledger"));
+        assertRejected("must differ", () -> new Settings("ddb", "stream", 2, "data", "offsets", "ledger", "ledger"));
+    }
+
+    @Test
+    public void refusesADataTopicThatCannotHoldTheLargestEvent() {
+        var size = Integer.toString(LedgerDeployment.MAX_MESSAGE_BYTES - 1);
+        assertTopicRejected("max.message.bytes", "data", 1, Map.of("max.message.bytes", size));
+        assertTopicRejected("max.message.bytes", "data", 1, Map.of());
+        assertRejected("must differ", () -> new Settings("ddb", "stream", 2, "ledger", "offsets", "witness", "ledger"));
     }
 
     @Test
@@ -126,6 +134,7 @@ public class LedgerInitTest {
     private static Map<String, Topic> topics() {
         var result = new HashMap<String, Topic>();
         for (var name : new String[]{"offsets", "witness", "ledger"}) result.put(name, new Topic("id-" + name, 1, COMPACT));
+        result.put("data", new Topic("id-data", 1, Map.of("max.message.bytes", Integer.toString(LedgerDeployment.MAX_MESSAGE_BYTES))));
         return result;
     }
 

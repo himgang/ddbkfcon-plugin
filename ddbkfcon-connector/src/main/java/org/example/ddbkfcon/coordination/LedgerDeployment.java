@@ -17,6 +17,7 @@ import static org.example.ddbkfcon.coordination.CheckpointWireCodec.require;
 
 import java.time.Duration;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -34,18 +35,26 @@ import org.example.ddbkfcon.coordination.ShardLedger.Entry;
 /** Reads the real cluster and topic identities a ledger is bound to, and refuses topics that could lose
  * recovery state on their own. Replication, ACLs and later topic changes are not checked. */
 public final class LedgerDeployment {
+    /** The largest batch the reader emits, so any event it accepts fits if Kafka allows a message of this size.
+     * An item may be 400 KB, and an event can hold two images of it, each growing when written as JSON. */
+    public static final int MAX_MESSAGE_BYTES = 8 << 20;
+
     private LedgerDeployment() { }
 
-    public record Settings(String connector, String streamIncarnation, int slotCount, String offsetTopic,
-                           String witnessTopic, String ledgerTopic) {
+    public record Settings(String connector, String streamIncarnation, int slotCount, String dataTopic,
+                           String offsetTopic, String witnessTopic, String ledgerTopic) {
         public Settings {
             require(Set.of(connector, streamIncarnation).stream().noneMatch(String::isBlank), "blank identity");
-            require(!offsetTopic.equals(witnessTopic) && !offsetTopic.equals(ledgerTopic)
-                    && !witnessTopic.equals(ledgerTopic), "offset, witness and ledger topics must differ");
+            require(new HashSet<>(List.of(dataTopic, offsetTopic, witnessTopic, ledgerTopic)).size() == 4,
+                    "data, offset, witness and ledger topics must differ");
+        }
+
+        private List<String> recoveryTopics() {
+            return List.of(offsetTopic, witnessTopic, ledgerTopic);
         }
 
         private List<String> topics() {
-            return List.of(offsetTopic, witnessTopic, ledgerTopic);
+            return List.of(dataTopic, offsetTopic, witnessTopic, ledgerTopic);
         }
     }
 
@@ -83,7 +92,9 @@ public final class LedgerDeployment {
     }
 
     static Binding bind(Settings settings, String clusterId, Map<String, Topic> topics) {
-        for (var name : settings.topics()) {
+        // An event too large for its topic would fail the same way on every retry until the shard expired.
+        requireSize(topics.get(settings.dataTopic()).config().get("max.message.bytes"), settings.dataTopic() + " max.message.bytes");
+        for (var name : settings.recoveryTopics()) {
             var config = topics.get(name).config();
             require("false".equals(config.get("unclean.leader.election.enable")),
                     name + " must set unclean.leader.election.enable=false");
@@ -98,6 +109,16 @@ public final class LedgerDeployment {
         return new Binding(clusterId, settings.connector(), settings.streamIncarnation(), settings.slotCount(),
                 topics.get(settings.offsetTopic()).id(), topics.get(settings.witnessTopic()).id(),
                 topics.get(settings.ledgerTopic()).id());
+    }
+
+    static void requireSize(String configured, String name) {
+        long value;
+        try {
+            value = configured == null ? 0 : Long.parseLong(configured);
+        } catch (NumberFormatException e) {
+            throw new IllegalArgumentException(name + " is not a number", e);
+        }
+        require(value >= MAX_MESSAGE_BYTES, name + " must be at least " + MAX_MESSAGE_BYTES);
     }
 
     private static <T> T get(KafkaFuture<T> future, Duration timeout) {

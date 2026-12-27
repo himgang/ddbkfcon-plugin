@@ -26,7 +26,9 @@ import org.testng.annotations.Test;
 
 public class DdbSourceConnectorTest {
     private static final Map<String, String> VALID = Map.of(
-            "stream.arn", "arn:example:stream", "aws.region", "us-east-1", "destination.topic", "events");
+            "stream.arn", "arn:aws:dynamodb:us-east-1:123456789012:table/t/stream/2026-01-01T00:00:00.000",
+            "topic", "events", "witness.topic", "witness", "ledger.topic", "ledger", "ledger.id", "ledger-1",
+            "worker.fingerprint", "0a".repeat(32));
 
     private static void failsClosed(Runnable action) {
         ConnectException error = expectThrows(ConnectException.class, action::run);
@@ -73,7 +75,7 @@ public class DdbSourceConnectorTest {
     public void connectorExposesRealIndependentConfig() {
         DdbSourceConnector connector = new DdbSourceConnector();
         assertEquals(connector.config().configKeys().keySet(),
-                Set.of("stream.arn", "aws.region", "destination.topic"));
+                Set.of("stream.arn", "topic", "witness.topic", "ledger.topic", "ledger.id", "worker.fingerprint"));
         assertEquals(connector.config().parse(VALID), VALID);
         assertThrows(ConfigException.class, () -> connector.config().parse(Map.of()));
         assertNotSame(connector.config(), connector.config());

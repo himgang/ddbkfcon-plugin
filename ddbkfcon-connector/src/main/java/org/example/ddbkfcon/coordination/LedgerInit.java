@@ -51,6 +51,7 @@ public final class LedgerInit {
         try {
             var worker = load(Path.of(args[0]));
             var settings = settings(worker, load(Path.of(args[1])));
+            LedgerDeployment.requireSize(worker.get("producer.max.request.size"), "worker setting producer.max.request.size");
             var client = clientSettings(worker);
             var binding = LedgerDeployment.inspect(client, settings, TIMEOUT);
             requireUnused(client, settings.witnessTopic());
@@ -82,7 +83,8 @@ public final class LedgerInit {
         }
         require(slots >= 2, "tasks.max must be at least 2");
         require(!connector.containsKey("offsets.storage.topic"), "a connector-specific offsets topic is not supported");
-        return new LedgerDeployment.Settings(value(connector, "name"), value(connector, "stream.incarnation"), slots,
+        return new LedgerDeployment.Settings(value(connector, "name"), value(connector, "stream.arn"), slots,
+                value(connector, "topic"),
                 value(worker, "offset.storage.topic"), value(connector, "witness.topic"), value(connector, "ledger.topic"));
     }
 
@@ -94,7 +96,8 @@ public final class LedgerInit {
         return result;
     }
 
-    static Map<String, String> load(Path file) throws IOException {
+    /** Strict: rejects duplicate keys and config provider references. */
+    public static Map<String, String> load(Path file) throws IOException {
         var result = new HashMap<String, String>();
         // Properties.load keeps the last of duplicate keys silently.
         var strict = new Properties() {
