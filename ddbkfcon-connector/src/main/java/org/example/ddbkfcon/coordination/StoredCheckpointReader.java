@@ -35,6 +35,7 @@ import org.example.ddbkfcon.coordination.CheckpointReconciler.Shard;
 import org.example.ddbkfcon.coordination.CheckpointRecoveryAdapter.NonValue;
 import org.example.ddbkfcon.coordination.CheckpointRecoveryAdapter.Read;
 import org.example.ddbkfcon.coordination.CheckpointRecoveryAdapter.Reads;
+import org.example.ddbkfcon.coordination.ShardLedger.WitnessOffset;
 
 /** Observes the stored Connect offset and committed witness head for a fixed set of shards.
  *
@@ -50,8 +51,14 @@ public final class StoredCheckpointReader implements AutoCloseable {
     private static final Duration POLL = Duration.ofMillis(100);
     private static final long RETRY_MILLIS = 50;
 
-    private record Head(Read read, CheckpointWireCodec.Checkpoint checkpoint, TopicPartition partition) { }
-    private static final Head NONE = new Head(NonValue.ABSENT, null, null);
+    /** One shard's reads, and where its witness sits. The position is null unless a valid witness was read. */
+    public record Observation(Reads reads, WitnessOffset position) {
+        public Read offset() { return reads.offset(); }
+        public Read witness() { return reads.witness(); }
+    }
+
+    private record Head(Read read, CheckpointWireCodec.Checkpoint checkpoint, TopicPartition partition, long offset) { }
+    private static final Head NONE = new Head(NonValue.ABSENT, null, null, -1);
 
     private final Consumer<byte[], byte[]> committed;
     private final Consumer<byte[], byte[]> uncommitted;
@@ -78,7 +85,7 @@ public final class StoredCheckpointReader implements AutoCloseable {
         }
     }
 
-    private static Consumer<byte[], byte[]> consumer(Map<String, ?> settings, String isolation) {
+    static Consumer<byte[], byte[]> consumer(Map<String, ?> settings, String isolation) {
         var config = new HashMap<String, Object>(settings);
         config.remove("group.id");
         config.put("isolation.level", isolation);
@@ -107,9 +114,9 @@ public final class StoredCheckpointReader implements AutoCloseable {
     /** Waits up to the timeout for each shard's pair to settle. Afterwards a disagreeing pair is returned as
      * observed, and reconciliation halts on it. If the last attempt is cut short, the previous complete
      * observation stands. Include every required parent in the tracked shards. */
-    public Map<Shard, Reads> observe(Duration timeout) {
+    public Map<Shard, Observation> observe(Duration timeout) {
         long deadline = System.nanoTime() + timeout.toNanos();
-        Map<Shard, Reads> complete = null;
+        Map<Shard, Observation> complete = null;
         while (true) {
             // Offset first: the later witness read then covers any transaction that stored this offset.
             var stored = readOffsets();
@@ -127,7 +134,7 @@ public final class StoredCheckpointReader implements AutoCloseable {
             }
             if (historyLost) return unavailable(stored);
             if (pending != null) {
-                var result = new HashMap<Shard, Reads>();
+                var result = new HashMap<Shard, Observation>();
                 boolean settled = true;
                 for (var entry : heads.entrySet()) {
                     var shard = entry.getKey();
@@ -137,7 +144,9 @@ public final class StoredCheckpointReader implements AutoCloseable {
                     var offset = stored.get(shard);
                     settled &= !pending.contains(shard) && (agrees(shard, offset, head)
                             || witness == NonValue.INVALID || witness == NonValue.TOMBSTONE || offset == NonValue.INVALID);
-                    result.put(shard, new Reads(offset, witness));
+                    result.put(shard, new Observation(new Reads(offset, witness), witness != head.read()
+                            || head.checkpoint() == null ? null
+                            : new WitnessOffset(head.partition().partition(), head.offset())));
                 }
                 complete = Map.copyOf(result);
                 if (settled) return complete;
@@ -147,9 +156,10 @@ public final class StoredCheckpointReader implements AutoCloseable {
         }
     }
 
-    private static Map<Shard, Reads> unavailable(Map<Shard, Read> stored) {
-        var result = new HashMap<Shard, Reads>();
-        stored.forEach((shard, offset) -> result.put(shard, new Reads(offset, NonValue.UNAVAILABLE)));
+    private static Map<Shard, Observation> unavailable(Map<Shard, Read> stored) {
+        var result = new HashMap<Shard, Observation>();
+        stored.forEach((shard, offset) -> result.put(shard,
+                new Observation(new Reads(offset, NonValue.UNAVAILABLE), null)));
         return Map.copyOf(result);
     }
 
@@ -172,7 +182,7 @@ public final class StoredCheckpointReader implements AutoCloseable {
                 var shard = record.key() == null ? null : tracked.get(Bytes.wrap(record.key()));
                 if (shard != null) {
                     var partition = new TopicPartition(record.topic(), record.partition());
-                    heads.compute(shard, (key, head) -> advance(key, head, partition, record.value()));
+                    heads.compute(shard, (key, head) -> advance(key, head, partition, record.offset(), record.value()));
                 }
             }
         }
@@ -199,15 +209,15 @@ public final class StoredCheckpointReader implements AutoCloseable {
 
     /** Compaction can remove predecessors of the first witness seen, but never leaves a later gap, so every
      * later witness must link to the one before it. Any violation is permanent for this reader. */
-    private static Head advance(Shard shard, Head head, TopicPartition partition, byte[] value) {
-        var invalid = new Head(NonValue.INVALID, null, partition);
+    private static Head advance(Shard shard, Head head, TopicPartition partition, long offset, byte[] value) {
+        var invalid = new Head(NonValue.INVALID, null, partition, offset);
         if (head != NONE && (head.checkpoint() == null || !head.partition().equals(partition))) return invalid;
-        if (value == null) return new Head(NonValue.TOMBSTONE, null, partition);
+        if (value == null) return new Head(NonValue.TOMBSTONE, null, partition, offset);
         try {
             var witness = CheckpointWireCodec.decodeWitness(value, wire(shard));
             if (head != NONE && !(witness.link() instanceof CheckpointWireCodec.Linked linked
                     && linked.predecessor().equals(head.checkpoint()))) return invalid;
-            return new Head(CheckpointRecoveryAdapter.present(value), witness.checkpoint(), partition);
+            return new Head(CheckpointRecoveryAdapter.present(value), witness.checkpoint(), partition, offset);
         } catch (IllegalArgumentException malformed) {
             return invalid;
         }

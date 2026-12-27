@@ -109,16 +109,18 @@ def stage(root, kafka, work, run):
 
 
 def probe_transactions(root, kafka, work, bootstrap, plugin, run):
-    """Real broker transactions against the production stored-checkpoint reader, before any worker starts."""
+    """Real broker transactions against the production Kafka readers and ledger writer, before any worker starts."""
     classes = work / 'probe-classes'
     classes.mkdir()
     classpath = f'{kafka}/libs/*:{plugin}/*'
-    package = 'org.example.ddbkfcon.coordination.StoredCheckpointProbe'
+    sources = Path(root) / 'tests/connect-eos'
     run(['timeout', '-k', '5s', '30s', kafka + '/bin/kafka-topics.sh', '--bootstrap-server', bootstrap, '--create',
          '--topic', 'probe-witness', '--partitions', '1', '--replication-factor', '1'])
     run(['timeout', '-k', '5s', '60s', 'javac', '-cp', classpath, '-d', str(classes),
-         str(Path(root) / 'tests/connect-eos/StoredCheckpointProbe.java')])
-    run(['timeout', '-k', '5s', '60s', 'java', '-cp', f'{classes}:{classpath}', package, bootstrap, 'probe-witness'])
+         str(sources / 'StoredCheckpointProbe.java'), str(sources / 'ShardLedgerProbe.java')])
+    for probe, topic in (('StoredCheckpointProbe', 'probe-witness'), ('ShardLedgerProbe', 'probe-ledger')):
+        run(['timeout', '-k', '5s', '60s', 'java', '-cp', f'{classes}:{classpath}',
+             'org.example.ddbkfcon.coordination.' + probe, bootstrap, topic])
 
 
 def exercise(root, kafka, work, broker, cluster, spawn, run, exited, broker_process, *, precommit=False):

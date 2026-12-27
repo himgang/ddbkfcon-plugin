@@ -125,6 +125,9 @@ public class StoredCheckpointReaderTest {
         commit(P0, 7, A, witness(A, "3", "2"));
         offsets.put(A, checkpoint(A, "3"));
         assertHead(A, "3");
+        var observed = reader.observe(SHORT);
+        assertEquals(observed.get(A).position(), new ShardLedger.WitnessOffset(0, 7));
+        assertNull(observed.get(B).position());
     }
 
     @Test

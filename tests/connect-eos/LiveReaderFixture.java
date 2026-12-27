@@ -166,7 +166,7 @@ public final class LiveReaderFixture extends SourceConnector {
             }
 
             @Override public SyntheticFixedSlotRuntime.ExactReadCut current() {
-                var reads = reader.observe(Duration.ofSeconds(30)).get(shard);
+                var reads = reader.observe(Duration.ofSeconds(30)).get(shard).reads();
                 CheckpointReconciler.Anchor anchor;
                 StartPosition position;
                 if (reads.witness() == CheckpointRecoveryAdapter.NonValue.ABSENT) {
