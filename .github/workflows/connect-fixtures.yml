@@ -1,0 +1,73 @@
+name: Connect fixtures
+# Synthetic broker/worker experiments. They need no secrets and never contact AWS.
+on:
+  push:
+    branches: [master]
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: connect-fixtures-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  KAFKA_DIST: kafka_2.13-3.9.1
+  KAFKA_SHA512: 1ea204ba73411737a275429ca976d440f007ff0957b90b19be41dc5a4bae52617267769be9f0b5791714d0b3c4c760605bd426faea39edd90763585523fa2cfe
+  FIXTURE_IMAGE: python:3.12-slim-bookworm
+jobs:
+  fixture:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - group: crash
+            modes: CONNECT_REAL_FIXED_SLOT_PRECOMMIT_CRASH_ONLY CONNECT_REAL_FIXED_SLOT_CRASH_ONLY CONNECT_FIXED_SLOT_CRASH_ONLY CONNECT_FIXED_SLOT_ONLY
+          - group: lifecycle
+            modes: CONNECT_REAL_FIXED_SLOT_ONLY CONNECT_REAL_FIXED_SLOT_RESTART_ONLY CONNECT_REAL_FIXED_SLOT_CHECKPOINT_ONLY CONNECT_ABORT_ONLY
+          - group: assignment
+            modes: CONNECT_MULTI_TASK_ONLY CONNECT_MULTI_TASK_RESTART_ONLY CONNECT_MULTI_TASK_TRANSFER_ONLY CONNECT_REASSIGNMENT_ONLY
+          - group: suite-and-retention
+            modes: DEFAULT_SUITE RETENTION
+    name: ${{ matrix.group }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '25'
+          cache: maven
+      - uses: actions/cache@v4
+        with:
+          path: ~/kafka-dist
+          key: ${{ env.KAFKA_DIST }}-${{ env.KAFKA_SHA512 }}
+      - name: Fetch and verify Kafka
+        run: |
+          mkdir -p ~/kafka-dist
+          archive=~/kafka-dist/$KAFKA_DIST.tgz
+          [ -f "$archive" ] || curl -fsSL --retry 3 -o "$archive" "https://archive.apache.org/dist/kafka/3.9.1/$KAFKA_DIST.tgz"
+          echo "$KAFKA_SHA512  $archive" | sha512sum -c -
+          tar -xzf "$archive" -C ~
+      - name: Cache dependencies for the offline runners
+        run: |
+          mvn -B -ntp -DskipTests package
+          mvn -B -ntp -pl ddbkfcon-connector dependency:build-classpath -DincludeScope=runtime -Dmdep.outputFile=target/runtime-classpath.txt
+          docker pull "$FIXTURE_IMAGE"
+      - name: Run fixtures
+        env:
+          MODES: ${{ matrix.modes }}
+        run: |
+          export KAFKA_HOME=~/$KAFKA_DIST CONNECT_EOS_M2=~/.m2/repository
+          export CONNECT_EOS_DOCKER_IMAGE=$FIXTURE_IMAGE RETENTION_DOCKER_IMAGE=$FIXTURE_IMAGE
+          failed=
+          for mode in $MODES; do
+            echo "::group::$mode"
+            case $mode in
+              DEFAULT_SUITE) bash scripts/test-connect-eos.sh --docker ;;
+              RETENTION) bash scripts/test-retention-restart.sh --docker ;;
+              *) env "$mode=1" bash scripts/test-connect-eos.sh --docker ;;
+            esac || failed="$failed $mode"
+            echo "::endgroup::"
+          done
+          if [ -n "$failed" ]; then echo "::error::Failed:$failed"; exit 1; fi

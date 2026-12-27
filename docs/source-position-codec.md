@@ -28,6 +28,10 @@ converters; the tests exercise Kafka's JsonConverter with schemas disabled.
 This codec does not establish durable commits, shard lineage, fencing, or a KCL
 checkpoint bridge, and it does not make the fail-closed connector operational.
 
+The fixed-slot reader reuses only the partition. Its source offset is instead
+`{"checkpoint": <base64url v1 checkpoint>}`; recovery rejects this codec's bare
+sequence offset as invalid evidence, never as an absent offset.
+
 ## Deterministic serialization
 
 The partition has only one field, so Connect 3.9.1 REST reconstruction cannot

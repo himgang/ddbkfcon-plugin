@@ -32,6 +32,15 @@ A REMOVE produces exactly one non-null delete envelope, not a tombstone. The
 factory has no checkpoint, delivery, restart or exactly-once guarantee; the
 runtime remains fail-closed pending checkpoint safety.
 
+## Fixed-slot reader bytes
+
+`SdkFixedSlotReader` does not submit those maps directly. It writes the same key
+and value as UTF-8 JSON bytes (`EventJson`, fields in the order below) with the
+versioned `checkpoint` source offset, because binary witnesses share the
+connector's converters. A profile for this path must pin
+`org.apache.kafka.connect.converters.ByteArrayConverter` for keys and values;
+`JsonConverter` would base64-encode the bytes. No live worker has exercised it.
+
 ## Contract
 
 Both key and value are schemaless Kafka Connect values: call a converter with
