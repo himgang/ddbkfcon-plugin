@@ -7,7 +7,6 @@ import json
 import sys
 import threading
 import time
-import zlib
 
 
 class Fault(Exception):
@@ -38,7 +37,8 @@ class Table:
             return self.children[shard]
 
     def shard_of(self, key):
-        code = zlib.crc32(key.encode())
+        # By TestWriter's key number, not its random run ID, so that every run fills the same shards.
+        code = int(key.rpartition('/')[2])
         shard = self.roots[code % 2]
         while shard in self.children:
             code //= 2
