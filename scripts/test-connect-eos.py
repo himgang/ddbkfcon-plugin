@@ -185,6 +185,10 @@ auto.create.topics.enable=false
             from connect_eos_live_reader import exercise
             exercise(root, kafka, work, broker, cluster, spawn, run, exited, child, precommit=live_precommit)
             raise SystemExit(0)
+        if os.environ.get('CONNECT_LEDGER_ROLLOVER_ONLY') == '1':
+            from connect_eos_ledger_rollover import exercise
+            exercise(root, kafka, work, broker, cluster, spawn, run, exited, child)
+            raise SystemExit(0)
         transfer = os.environ.get('CONNECT_MULTI_TASK_TRANSFER_ONLY') == '1'
         restart = os.environ.get('CONNECT_MULTI_TASK_RESTART_ONLY') == '1'
         if restart and (transfer or os.environ.get('CONNECT_MULTI_TASK_ONLY') == '1'):

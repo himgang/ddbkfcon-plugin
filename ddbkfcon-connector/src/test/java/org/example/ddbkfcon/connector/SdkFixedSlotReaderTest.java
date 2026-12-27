@@ -134,6 +134,48 @@ public final class SdkFixedSlotReaderTest {
     }
 
     @Test
+    public void witnessRecordsTheNewestIncludedChangeAndNeverMovesBack() {
+        var sdk = new FakeSdk();
+        var bound = NOW.minus(Duration.ofHours(1));
+        sdk.pages.add(page("next", record(FIRST, bound.minusSeconds(5)), record(SECOND, bound.plusSeconds(5))));
+        assertEquals(unreadSince(reader(sdk).pollFresh()), bound.plusSeconds(5));
+        // Older or missing creation times, and an empty end, keep the bound that admitted the read.
+        sdk.pages.add(page("next", record(FIRST, bound.minusSeconds(5)), record(SECOND)));
+        assertEquals(unreadSince(reader(sdk).pollFresh()), bound);
+        sdk.pages.add(page(null));
+        assertEquals(unreadSince(reader(sdk).pollFresh(Horizon.INSTANCE)), bound);
+        // Only the included prefix counts: the rest is still unread.
+        var limits = new Limits(2, SdkFixedSlotReader.DEFAULT_LIMITS.maxPayloadBytes(), Duration.ofSeconds(30).toNanos());
+        sdk.pages.add(page("next", record(FIRST, bound.plusSeconds(1)), record(SECOND, bound.plusSeconds(9))));
+        assertEquals(unreadSince(reader(sdk, limits).pollFresh()), bound.plusSeconds(1));
+    }
+
+    @Test
+    public void recordsReadAfterTheEvidenceExpiredAreDiscarded() {
+        var sdk = new FakeSdk();
+        sdk.pages.add(page("next", record(FIRST)));
+        var cut = new Cut(SHARD, "fresh", new Baseline(FIRST));
+        // The process sleeps between the check and the read.
+        var instants = new ArrayDeque<>(List.of(NOW, NOW.plus(Duration.ofHours(20))));
+        var clock = org.mockito.Mockito.mock(Clock.class);
+        org.mockito.Mockito.when(clock.instant()).thenAnswer(call -> instants.remove());
+        var task = SyntheticLifecycleTest.sdkTask(reader(sdk).sdk(), clock, () -> SyntheticLifecycleTest.exactCut(cut,
+                new Reads(NonValue.ABSENT, NonValue.ABSENT), freshEvidence(NOW, cut)));
+        var failure = expectThrows(ConnectException.class, task::poll);
+        assertTrue(failure.getMessage().contains("expired during the read"), failure.getMessage());
+    }
+
+    private static Instant unreadSince(List<SourceRecord> batch) {
+        return CheckpointWireCodec.decodeWitness((byte[]) batch.getLast().value(),
+                new CheckpointWireCodec.Shard(ARN, SHARD.shardId())).unreadSince();
+    }
+
+    private static Record record(String sequence, Instant created) {
+        var record = record(sequence);
+        return record.toBuilder().dynamodb(record.dynamodb().toBuilder().approximateCreationDateTime(created).build()).build();
+    }
+
+    @Test
     public void closedShardWithNoRecordsFinishesOnlyFromTheHorizon() {
         var sdk = new FakeSdk();
         sdk.pages.add(page(null));

@@ -15,6 +15,8 @@ package org.example.ddbkfcon.coordination;
 
 import static org.example.ddbkfcon.coordination.CheckpointWireCodec.require;
 
+import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import java.util.Map;
 import org.example.ddbkfcon.coordination.CheckpointReconciler.Action;
 import org.example.ddbkfcon.coordination.CheckpointReconciler.Anchor;
@@ -43,10 +45,13 @@ public final class ShardLedger {
         }
     }
 
-    /** Written once by an operator command, never by the connector. The connector config repeats the ID. */
-    public record Init(String ledgerId, Binding binding) {
+    /** Written once by an operator command, never by the connector. The connector config repeats the ID.
+     * Changes created after {@code createdAt} must all be delivered; older ones are read if still retained. */
+    public record Init(String ledgerId, Binding binding, Instant createdAt) {
         public Init {
-            require(ledgerId != null && !ledgerId.isBlank() && binding != null, "incomplete init record");
+            require(ledgerId != null && !ledgerId.isBlank() && binding != null && createdAt != null,
+                    "incomplete init record");
+            createdAt = createdAt.truncatedTo(ChronoUnit.MILLIS);
         }
     }
 
@@ -58,20 +63,25 @@ public final class ShardLedger {
 
     public enum Status { PLANNED, STARTED, FINISHED }
 
-    /** A committed witness the connector has seen, and where. */
-    public record Mark(int partition, long offset, Checkpoint checkpoint) {
+    /** A committed witness the connector has seen, where, and its unread-since time if it had one. */
+    public record Mark(int partition, long offset, Checkpoint checkpoint, Instant unreadSince) {
         public Mark {
             require(partition >= 0 && offset >= 0 && checkpoint != null, "invalid mark");
+        }
+
+        public Mark(int partition, long offset, Checkpoint checkpoint) {
+            this(partition, offset, checkpoint, null);
         }
     }
 
     /** One shard. The parent is null when it has none that must be read first. The mark is null exactly
-     * while PLANNED. */
-    public record Entry(Shard shard, int slot, String parentShardId, Start start, long generation,
-                        Status status, Mark mark) {
+     * while PLANNED. No change that must be delivered from this shard was created before {@code unreadSince}. */
+    public record Entry(Shard shard, int slot, String parentShardId, Start start, Instant unreadSince,
+                        long generation, Status status, Mark mark) {
         public Entry {
-            require(shard != null && slot >= 0 && start != null && generation >= 0 && status != null,
-                    "incomplete ledger entry");
+            require(shard != null && slot >= 0 && start != null && unreadSince != null && generation >= 0
+                    && status != null, "incomplete ledger entry");
+            unreadSince = unreadSince.truncatedTo(ChronoUnit.MILLIS);
             require(!shard.shardId().equals(parentShardId), "shard is its own parent");
             require((status == Status.PLANNED) == (mark == null), "mark does not match status");
             if (mark != null) {
@@ -80,6 +90,11 @@ public final class ShardLedger {
                         && (status == Status.FINISHED) == (mark.checkpoint().kind() == Kind.SHARD_END),
                         "mark does not belong to this entry");
             }
+        }
+
+        /** The latest time before which nothing that must be delivered is unread, as far as the ledger knows. */
+        public Instant nothingUnreadBefore() {
+            return mark == null ? unreadSince : later(unreadSince, mark.unreadSince());
         }
     }
 
@@ -98,9 +113,15 @@ public final class ShardLedger {
         require(expected.ledgerTopicId().equals(actual.ledgerTopicId()), "ledger topic was recreated");
     }
 
-    /** A new PLANNED entry. A parent must already be FINISHED. Entries never move or restart. */
+    static Instant later(Instant known, Instant other) {
+        return other != null && other.isAfter(known) ? other : known;
+    }
+
+    /** A new PLANNED entry. A parent must already be FINISHED. Entries never move or restart.
+     * A shard without a parent is covered from the init record onwards; a child's changes are never older
+     * than what its parent still had unread. */
     public static Entry plan(Init init, Map<Shard, Entry> current, Shard shard, int slot, String parentShardId,
-                             Start start, long generation) {
+                             Start start, Instant unreadSince, long generation) {
         require(init != null && shard != null
                 && init.binding().streamIncarnation().equals(shard.streamIncarnation()), "shard is from another stream");
         require(slot < init.binding().slotCount(), "slot outside the fixed range");
@@ -108,8 +129,11 @@ public final class ShardLedger {
         if (parentShardId != null) {
             var parent = current.get(new Shard(shard.streamIncarnation(), parentShardId));
             require(parent != null && parent.status() == Status.FINISHED, "parent shard is not finished");
+            require(!unreadSince.isBefore(parent.nothingUnreadBefore()), "child would be covered from before its parent");
+        } else {
+            require(unreadSince.equals(init.createdAt()), "a shard without a parent is covered from the init record");
         }
-        return new Entry(shard, slot, parentShardId, start, generation, Status.PLANNED, null);
+        return new Entry(shard, slot, parentShardId, start, unreadSince, generation, Status.PLANNED, null);
     }
 
     /** Records a later committed witness: STARTED for progress, FINISHED for the shard's end. */
@@ -120,7 +144,7 @@ public final class ShardLedger {
             require(seen.partition() == entry.mark().partition() && seen.offset() > entry.mark().offset()
                     && !seen.checkpoint().equals(entry.mark().checkpoint()), "mark does not move forward");
         }
-        return new Entry(entry.shard(), entry.slot(), entry.parentShardId(), entry.start(), entry.generation(),
+        return new Entry(entry.shard(), entry.slot(), entry.parentShardId(), entry.start(), entry.unreadSince(), entry.generation(),
                 seen.checkpoint().kind() == Kind.SHARD_END ? Status.FINISHED : Status.STARTED, seen);
     }
 

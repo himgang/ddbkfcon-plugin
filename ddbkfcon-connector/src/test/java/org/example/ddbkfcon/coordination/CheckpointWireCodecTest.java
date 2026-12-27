@@ -22,6 +22,12 @@ public class CheckpointWireCodecTest {
     public void witnessRoundTripPreservesExactPredecessorAcrossGenerations() {
         var witness = new Witness(END, new Linked(FIRST));
         assertEquals(decodeWitness(encodeWitness(witness), SHARD), witness);
+        var timed = new Witness(END, new Linked(FIRST), java.time.Instant.ofEpochMilli(0x0102030405L));
+        assertEquals(decodeWitness(encodeWitness(timed), SHARD), timed);
+        var expected = java.util.Arrays.copyOf(encodeWitness(witness), encodeWitness(witness).length + 8);
+        expected[1] = 2;
+        System.arraycopy(new byte[]{0, 0, 0, 1, 2, 3, 4, 5}, 0, expected, expected.length - 8, 8);
+        assertEquals(encodeWitness(timed), expected);
     }
 
     @Test

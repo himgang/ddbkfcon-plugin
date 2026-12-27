@@ -15,6 +15,7 @@ package org.example.ddbkfcon.coordination;
 
 import static org.example.ddbkfcon.coordination.CheckpointWireCodec.*;
 
+import java.time.Instant;
 import org.example.ddbkfcon.coordination.ShardLedger.Binding;
 import org.example.ddbkfcon.coordination.ShardLedger.Entry;
 import org.example.ddbkfcon.coordination.ShardLedger.ExactSequence;
@@ -39,7 +40,7 @@ public final class ShardLedgerCodec {
     }
 
     /** V1: type, version, ledger ID, cluster ID, connector, stream, slot count, then the offset, witness and
-     * ledger topic IDs. */
+     * ledger topic IDs, and the creation time. Times are signed big-endian epoch milliseconds. */
     public static byte[] encodeInit(Init init) {
         return write(out -> {
             var binding = init.binding();
@@ -53,6 +54,7 @@ public final class ShardLedgerCodec {
             writeText(out, binding.offsetTopicId());
             writeText(out, binding.witnessTopicId());
             writeText(out, binding.ledgerTopicId());
+            out.writeLong(init.createdAt().toEpochMilli());
         });
     }
 
@@ -61,12 +63,13 @@ public final class ShardLedgerCodec {
             require(in.get() == INIT, "not an init record");
             require(in.get() == VERSION, "unsupported init version");
             return new Init(readText(in), new Binding(readText(in), readText(in), readText(in), in.getInt(),
-                    readText(in), readText(in), readText(in)));
+                    readText(in), readText(in), readText(in)), Instant.ofEpochMilli(in.getLong()));
         });
     }
 
     /** V1: type, version, shard, slot, parent tag and optional ID, start tag and optional sequence,
-     * generation, status, then for started and finished entries the mark's partition, offset and checkpoint. */
+     * unread-since time, generation, status, then for started and finished entries the mark's partition, offset,
+     * checkpoint, time tag and optional unread-since time. */
     public static byte[] encodeEntry(Entry entry) {
         return write(out -> {
             out.writeByte(ENTRY);
@@ -81,6 +84,7 @@ public final class ShardLedgerCodec {
             } else {
                 out.writeByte(1);
             }
+            out.writeLong(entry.unreadSince().toEpochMilli());
             out.writeLong(entry.generation());
             out.writeByte(switch (entry.status()) {
                 case PLANNED -> 1;
@@ -91,6 +95,8 @@ public final class ShardLedgerCodec {
                 out.writeInt(entry.mark().partition());
                 out.writeLong(entry.mark().offset());
                 writeCheckpoint(out, entry.mark().checkpoint());
+                out.writeByte(entry.mark().unreadSince() == null ? 1 : 2);
+                if (entry.mark().unreadSince() != null) out.writeLong(entry.mark().unreadSince().toEpochMilli());
             }
         });
     }
@@ -98,7 +104,7 @@ public final class ShardLedgerCodec {
     /** Decodes a ledger record whose shard is not known in advance; the key must name the same shard. */
     static Entry decodeRecord(byte[] key, byte[] value) {
         require(key != null, "ledger record has no key");
-        return decodeEntry(value, read(key, MAX_BYTES, in -> new Shard(readText(in), readText(in))));
+        return decodeEntry(value, decodeKey(key));
     }
 
     public static Entry decodeEntry(byte[] bytes, Shard expectedShard) {
@@ -118,6 +124,7 @@ public final class ShardLedgerCodec {
                 case 2 -> new ExactSequence(readText(in));
                 default -> throw new IllegalArgumentException("invalid start tag");
             };
+            var unreadSince = Instant.ofEpochMilli(in.getLong());
             long generation = in.getLong();
             var status = switch (in.get()) {
                 case 1 -> Status.PLANNED;
@@ -126,8 +133,13 @@ public final class ShardLedgerCodec {
                 default -> throw new IllegalArgumentException("invalid ledger status");
             };
             var mark = status == Status.PLANNED ? null
-                    : new Mark(in.getInt(), in.getLong(), readCheckpoint(in, expectedShard));
-            return new Entry(shard, slot, parent, start, generation, status, mark);
+                    : new Mark(in.getInt(), in.getLong(), readCheckpoint(in, expectedShard),
+                            switch (in.get()) {
+                                case 1 -> null;
+                                case 2 -> Instant.ofEpochMilli(in.getLong());
+                                default -> throw new IllegalArgumentException("invalid time tag");
+                            });
+            return new Entry(shard, slot, parent, start, unreadSince, generation, status, mark);
         });
     }
 }
