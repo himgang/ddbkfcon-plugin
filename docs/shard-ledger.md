@@ -1,6 +1,6 @@
 # Shard ledger design
 
-**Status: approved design, partly implemented.** `ShardLedger` and `ShardLedgerCodec` hold the record format, transitions and recovery rules as pure code. Nothing reads or writes a ledger topic yet, and public startup stays fail-closed.
+**Status: approved design, partly implemented.** `ShardLedger` and `ShardLedgerCodec` hold the record format, transitions and recovery rules, and `ShardLedgerStore` reads and writes the topic. There is no `init` command and no connector uses the ledger yet; public startup stays fail-closed.
 
 ## Decision
 
@@ -74,7 +74,7 @@ The ledger supplies the anchor; `CheckpointReconciler` still applies the ownersh
 
 - **First-batch window.** If both stores are lost after a shard's first commit but before STARTED is written, the shard replays from its planned start. That duplicates records but does not lose any still retained by DynamoDB.
 - **Mark interval.** A rewind to a point after the latest mark goes unnoticed. Unclean leader election must be disabled and replication sized so that this requires an operator action, not a broker failure.
-- **Two connector instances.** Fencing stops the older producer, but an old instance that starts late could fence the newer one. Appends must also check the expected generation. This needs a broker test before we rely on it.
+- **Two connector instances.** A writer fences all earlier writers first and reads second. The last one to open therefore always holds the current ledger, even an old instance that starts late, and the others' next commit fails. No state is overwritten, but an old instance can still interrupt the right one. A fenced instance must stop rather than reopen in a loop.
 - **Task restarts.** Publishing new shards through task configs restarts the connector's tasks, and shard turnover makes that frequent. Batching helps; the cost must be measured.
 - **Growth.** `FixedSlotOwnershipValidator` currently requires every past shard to stay in the manifest forever. A pruning rule is needed: for example, drop a FINISHED shard once all its children are FINISHED and DynamoDB no longer lists it.
 - **Trust.** Anyone who can write to the ledger topic can forge state. ACLs must limit it to the connector and the `init` command.
@@ -89,8 +89,8 @@ The ledger supplies the anchor; `CheckpointReconciler` still applies the ownersh
 ## Build order
 
 1. **Done:** record format, transitions and recovery rules, with every row of the table tested.
-2. Ledger reader and fenced writer, and witness offsets from `StoredCheckpointReader`. Broker tests: late old instance, recreated topic, rewound topics, hidden transaction.
-3. The `init` command and startup checks.
+2. **Done:** ledger reader and fenced writer, and witness offsets from `StoredCheckpointReader`. `ShardLedgerProbe` tests stale, late and dead writers, open transactions and a recreated ledger topic on a real broker. Rewound offset and witness topics are covered only by unit tests of the recovery rules.
+3. The `init` command and startup checks, including reading the real topic IDs and requiring a compacted, single-partition ledger topic.
 4. `TRIM_HORIZON` starts in `StartingPositionVerifier` and `SdkFixedSlotReader`, which currently accept only an exact sequence. Then shard discovery and parent-before-child admission, tested live with the in-memory stream, including a rollover during a crash.
 5. Retention bound, then review before any AWS test.
 
