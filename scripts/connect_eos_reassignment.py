@@ -50,6 +50,7 @@ key.converter.schemas.enable=false
 value.converter.schemas.enable=false
 exactly.once.source.support=enabled
 offset.flush.interval.ms=1000
+scheduled.rebalance.max.delay.ms=5000
 listeners=http://127.0.0.1:{p}
 rest.advertised.host.name=127.0.0.1
 plugin.path={work}/plugins
