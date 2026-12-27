@@ -54,7 +54,7 @@ def run(args, **kwargs):
         time.sleep(.1)
     status = os.waitid(os.P_PID, process.pid, os.WEXITED | os.WNOWAIT)
     if status.si_code != os.CLD_EXITED or status.si_status:
-        raise SystemExit(f'{args[0]} failed: {status.si_status}')
+        raise SystemExit(f'Command failed ({status.si_status}): ' + ' '.join(map(str, args)))
     return process
 
 def stop_all():
@@ -146,8 +146,15 @@ auto.create.topics.enable=false
             raise SystemExit('Broker did not start')
         # Verify the generated cluster identity before starting the worker.
         check = os.path.join(work, 'identity.txt')
-        with open(check, 'w') as output:
-            run(['timeout', '-k', '5s', '30s', kafka + '/bin/kafka-cluster.sh', 'cluster-id', '--bootstrap-server', f'127.0.0.1:{broker}'], stdout=output, stderr=subprocess.STDOUT)
+        try:
+            with open(check, 'w') as output:
+                run(['timeout', '-k', '5s', '30s', kafka + '/bin/kafka-cluster.sh', 'cluster-id', '--bootstrap-server', f'127.0.0.1:{broker}'], stdout=output, stderr=subprocess.STDOUT)
+        except SystemExit:
+            # Both logs live in scratch space that is deleted on exit.
+            for name in ('identity.txt', 'broker.log'):
+                with open(os.path.join(work, name)) as f:
+                    print(f'--- {name}\n' + ''.join(f.readlines()[-60:]), file=sys.stderr, flush=True)
+            raise
         text = open(check).read()
         if cluster not in text:
             raise SystemExit('Cluster identity mismatch: ' + text)
