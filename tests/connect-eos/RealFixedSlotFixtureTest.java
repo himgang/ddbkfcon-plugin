@@ -20,7 +20,7 @@ public final class RealFixedSlotFixtureTest {
         require(loader != RealFixedSlotFixtureTest.class.getClassLoader());
         var submitted = Map.of("name", "real-fixed-slot", "connector.class", fixtureClass, "tasks.max", "2",
                 "transforms", "", "errors.tolerance", "none", "exactly.once.support", "required",
-                "transaction.boundary", "poll", "stream.incarnation", "synthetic-fixed-slot-v1",
+                "transaction.boundary", "poll", "stream.arn", "synthetic-fixed-slot-v1",
                 "topic", "real-fixed-slot-output", "witness.topic", "real-fixed-slot-unused-witness");
         require(fixture.exactlyOnceSupport(submitted) == ExactlyOnceSupport.SUPPORTED);
         var bad = new HashMap<>(submitted);

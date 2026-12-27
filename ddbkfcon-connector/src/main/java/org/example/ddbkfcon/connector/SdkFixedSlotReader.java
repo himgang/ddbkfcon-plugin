@@ -44,6 +44,7 @@ import org.example.ddbkfcon.coordination.CheckpointReconciler.Sequence;
 import org.example.ddbkfcon.coordination.CheckpointReconciler.Shard;
 import org.example.ddbkfcon.coordination.CheckpointRecoveryAdapter;
 import org.example.ddbkfcon.coordination.CheckpointWireCodec;
+import org.example.ddbkfcon.coordination.LedgerDeployment;
 import software.amazon.awssdk.core.exception.ApiCallAttemptTimeoutException;
 import software.amazon.awssdk.core.exception.ApiCallTimeoutException;
 import software.amazon.awssdk.core.exception.SdkClientException;
@@ -61,7 +62,7 @@ import software.amazon.awssdk.services.dynamodb.streams.DynamoDbStreamsClient;
  * exactly the emitted checkpoint. Use one instance per task incarnation; a replacement replays from the
  * last durable head. */
 final class SdkFixedSlotReader {
-    static final Limits DEFAULT_LIMITS = new Limits(1001, 8L << 20, TimeUnit.SECONDS.toNanos(30));
+    static final Limits DEFAULT_LIMITS = new Limits(1001, LedgerDeployment.MAX_MESSAGE_BYTES, TimeUnit.SECONDS.toNanos(30));
     static final int MAX_CONSECUTIVE_FAILURES = 20;
     static final long COMMIT_VISIBILITY_NANOS = TimeUnit.SECONDS.toNanos(60);
     private static final long IDLE_NANOS = TimeUnit.MILLISECONDS.toNanos(500);

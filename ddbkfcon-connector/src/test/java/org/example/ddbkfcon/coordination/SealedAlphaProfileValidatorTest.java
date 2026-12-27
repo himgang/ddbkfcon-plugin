@@ -23,7 +23,7 @@ public class SealedAlphaProfileValidatorTest {
             p("connector.class", "fixture.MultiTaskSource"), p("tasks.max", "2"),
             p("transforms", ""), p("errors.tolerance", "none"),
             p("exactly.once.support", "required"), p("transaction.boundary", "poll"),
-            p("stream.incarnation", PINS.streamIncarnation()), p("topic", PINS.dataTopic()),
+            p("stream.arn", PINS.streamIncarnation()), p("topic", PINS.dataTopic()),
             p("witness.topic", PINS.witnessTopic()));
 
     @Test
@@ -46,6 +46,33 @@ public class SealedAlphaProfileValidatorTest {
                 () -> seal(PINS, WORKER, with(CONNECTOR, p("opaque", "${unterminated"))));
         assertThrows(IllegalArgumentException.class,
                 () -> seal(PINS, WORKER, with(CONNECTOR, p("header.converter.setting", "override"))));
+    }
+
+    @Test
+    public void ledgerSettingsMustMatchThePinnedLedger() {
+        var pins = new Pins("alpha-v1", "cluster-id", "stream-incarnation", 2, "data", "witness",
+                PINS.artifactDigests(), new Ledger("ledger", "ledger-1"));
+        var worker = with(WORKER, p("producer.max.request.size", Integer.toString(LedgerDeployment.MAX_MESSAGE_BYTES)));
+        var connector = with(with(CONNECTOR, p("ledger.topic", "ledger")), p("ledger.id", "ledger-1"));
+        var profile = seal(pins, worker, connector);
+        profile.validateConnector(connector);
+        for (var bad : List.of(CONNECTOR, replace(connector, p("ledger.id", "ledger-2")),
+                replace(connector, p("ledger.topic", "other")))) {
+            assertThrows(IllegalArgumentException.class, () -> seal(pins, worker, bad));
+            assertThrows(IllegalArgumentException.class, () -> profile.validateConnector(bad));
+        }
+        for (var small : List.of(WORKER, replace(worker, p("producer.max.request.size", "1048576")))) {
+            assertThrows(IllegalArgumentException.class, () -> seal(pins, small, connector));
+        }
+        // Without a pinned ledger, naming one is an error rather than an ignored setting.
+        assertThrows(IllegalArgumentException.class, () -> seal(PINS, worker, connector));
+        for (var topic : List.of("data", "witness", "offsets")) {
+            var shared = new Pins("alpha-v1", "cluster-id", "stream-incarnation", 2, "data", "witness",
+                    PINS.artifactDigests(), new Ledger(topic, "ledger-1"));
+            assertThrows(IllegalArgumentException.class,
+                    () -> seal(shared, worker, replace(connector, p("ledger.topic", topic))));
+        }
+        assertThrows(IllegalArgumentException.class, () -> new Ledger("ledger", " "));
     }
 
     @Test

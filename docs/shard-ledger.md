@@ -51,9 +51,19 @@ Without the flag it only checks. It refuses if:
 
 - the witness or ledger topic has ever held a record;
 - the ledger has more than one partition;
-- any of the three topics can expire data or allows unclean leader election. The witness topic may use `cleanup.policy=delete` only with unlimited retention.
+- the data topic's `max.message.bytes` or the worker's `producer.max.request.size` is below 8388608 (8 MiB);
+- the offset, witness or ledger topic can expire data or allows unclean leader election. The witness topic may use `cleanup.policy=delete` only with unlimited retention.
 
 Startup repeats the topic checks, except for the unused-topic one. Offsets topics are shared across a Connect cluster, so `init` does not check for old offsets; one without a witness halts that shard.
+
+The connector config also needs a `worker.fingerprint`. Print it on a known-good installation:
+
+```
+CLASSPATH="<plugin directory>/*" "$KAFKA_HOME/bin/kafka-run-class.sh" \
+  org.example.ddbkfcon.connector.RunningWorker <plugin directory>
+```
+
+It covers the names and contents of the worker's and plugin's JAR files, so it changes with every upgrade.
 
 ### Ledger topic
 
@@ -134,9 +144,9 @@ The bound assumes that:
 2. **Done:** ledger reader and fenced writer, and witness offsets from `StoredCheckpointReader`. `ShardLedgerProbe` tests stale, late and dead writers, open transactions and a recreated ledger topic on a real broker. Rewound offset and witness topics are covered only by unit tests of the recovery rules.
 3. **Done:** the `init` command and startup checks, tested on a real broker including a recreated witness topic. Replication and ACLs are not checked.
 4. **Done:** `TRIM_HORIZON` starts, including shards that never held a record, and `ShardDiscovery`, which lists shards and plans new ones after their parents.
-5. **Done, test plugin only:** `LedgerCoordinator` records witnesses in the ledger, discovers shards, commits plans, then publishes task configs. It stops when fenced or when history was missed. `LedgerSlot` checks a task's assignment against the ledger and applies the recovery rules. The [live rollover fixture](../tests/connect-eos/live-reader.md#shard-rollover) covers crashes and a takeover. Still open: adding the ledger settings to the sealed profile.
+5. **Done, test plugin only:** `LedgerCoordinator` records witnesses in the ledger, discovers shards, commits plans, then publishes task configs. It stops when fenced or when history was missed. `LedgerSlot` checks a task's assignment against the ledger and applies the recovery rules. The [live rollover fixture](../tests/connect-eos/live-reader.md#shard-rollover) covers crashes and a takeover. The sealed profile pins the ledger topic and ID.
 6. **Done, test plugin only:** the age bound, including a live check that tasks refuse to read after a day offline.
-7. Review before any AWS test.
+7. **Done:** the [design review](design-review.md), which lists what is still needed before an AWS test and proposes that test.
 
 ## Open question
 

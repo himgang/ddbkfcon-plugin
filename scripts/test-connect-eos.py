@@ -22,6 +22,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from free_port import free_port
 
 SIGNALS = (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)
 children = []
@@ -93,9 +94,7 @@ try:
         signal.pthread_sigmask(signal.SIG_SETMASK, old)
     if configure_loopback:
         run(['timeout', '-k', '2s', '10s', 'ip', 'link', 'set', 'lo', 'up'])
-    with socket.socket() as a, socket.socket() as b:
-        a.bind(('127.0.0.1', 0)); b.bind(('127.0.0.1', 0))
-        broker, controller = a.getsockname()[1], b.getsockname()[1]
+    broker, controller = free_port(), free_port()
     config = os.path.join(work, 'server.properties')
     with open(config, 'w') as f:
         f.write(f'''process.roles=broker,controller
@@ -185,9 +184,21 @@ auto.create.topics.enable=false
             from connect_eos_live_reader import exercise
             exercise(root, kafka, work, broker, cluster, spawn, run, exited, child, precommit=live_precommit)
             raise SystemExit(0)
-        if os.environ.get('CONNECT_LEDGER_ROLLOVER_ONLY') == '1':
-            from connect_eos_ledger_rollover import exercise
+        if os.environ.get('CONNECT_SUPERVISED_PLUGIN_ONLY') == '1':
+            from connect_eos_supervised import exercise
             exercise(root, kafka, work, broker, cluster, spawn, run, exited, child)
+            raise SystemExit(0)
+        if os.environ.get('CONNECT_AWS_REHEARSAL_ONLY') == '1':
+            from connect_eos_rehearsal import exercise
+            exercise(root, kafka, work, broker, cluster, spawn, run, exited, child)
+            raise SystemExit(0)
+        rollover = os.environ.get('CONNECT_LEDGER_ROLLOVER_ONLY') == '1'
+        frozen = os.environ.get('CONNECT_LEDGER_FROZEN_WORKER_ONLY') == '1'
+        if rollover and frozen:
+            raise SystemExit('Select one ledger case')
+        if rollover or frozen:
+            from connect_eos_ledger_rollover import exercise
+            exercise(root, kafka, work, broker, cluster, spawn, run, exited, child, frozen=frozen)
             raise SystemExit(0)
         transfer = os.environ.get('CONNECT_MULTI_TASK_TRANSFER_ONLY') == '1'
         restart = os.environ.get('CONNECT_MULTI_TASK_RESTART_ONLY') == '1'
@@ -205,8 +216,7 @@ auto.create.topics.enable=false
             from connect_eos_reassignment import exercise
             exercise(root, kafka, work, broker, cluster, spawn, run, exited, child)
             raise SystemExit(0)
-        with socket.socket() as s:
-            s.bind(('127.0.0.1', 0)); rest = s.getsockname()[1]
+        rest = free_port()
         # Identity is verified before the first topic creation or worker write.
         run(['timeout', '-k', '5s', '30s', kafka + '/bin/kafka-topics.sh', '--bootstrap-server', f'127.0.0.1:{broker}', '--create', '--topic', 'synthetic-output', '--partitions', '1', '--replication-factor', '1'])
         run(['timeout', '-k', '5s', '30s', kafka + '/bin/kafka-topics.sh', '--bootstrap-server', f'127.0.0.1:{broker}', '--create', '--topic', 'factory-output', '--partitions', '1', '--replication-factor', '1'])

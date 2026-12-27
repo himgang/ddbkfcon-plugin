@@ -16,11 +16,14 @@ package org.example.ddbkfcon.connector;
 import org.apache.kafka.common.config.ConfigDef;
 import org.apache.kafka.common.config.ConfigException;
 
-/** Provisional configuration definition for a source connector. */
+/** Provisional connector settings. The AWS region comes from the stream ARN. */
 public final class SourceConfig {
     public static final String STREAM_ARN_CONFIG = "stream.arn";
-    public static final String AWS_REGION_CONFIG = "aws.region";
-    public static final String DESTINATION_TOPIC_CONFIG = "destination.topic";
+    public static final String TOPIC_CONFIG = "topic";
+    public static final String WITNESS_TOPIC_CONFIG = "witness.topic";
+    public static final String LEDGER_TOPIC_CONFIG = "ledger.topic";
+    public static final String LEDGER_ID_CONFIG = "ledger.id";
+    public static final String WORKER_FINGERPRINT_CONFIG = "worker.fingerprint";
 
     private SourceConfig() {}
 
@@ -32,12 +35,30 @@ public final class SourceConfig {
                 throw new ConfigException(name, value, "must not be blank");
             }
         };
-        return new ConfigDef()
-                .define(STREAM_ARN_CONFIG, ConfigDef.Type.STRING, ConfigDef.NO_DEFAULT_VALUE, nonBlank,
-                        ConfigDef.Importance.HIGH, "Source stream ARN.")
-                .define(AWS_REGION_CONFIG, ConfigDef.Type.STRING, ConfigDef.NO_DEFAULT_VALUE, nonBlank,
-                        ConfigDef.Importance.HIGH, "AWS region of the source stream.")
-                .define(DESTINATION_TOPIC_CONFIG, ConfigDef.Type.STRING, ConfigDef.NO_DEFAULT_VALUE, nonBlank,
-                        ConfigDef.Importance.HIGH, "Destination Kafka topic.");
+        ConfigDef.Validator streamArn = (name, value) -> {
+            try {
+                StreamsClients.region((String) value);
+            } catch (IllegalArgumentException invalid) {
+                throw new ConfigException(name, value, "must be a DynamoDB stream ARN");
+            }
+        };
+        ConfigDef.Validator fingerprint = (name, value) -> {
+            if (!(value instanceof String text) || !text.matches("[0-9a-f]{64}")) {
+                throw new ConfigException(name, value, "must be 64 lowercase hexadecimal digits");
+            }
+        };
+        var result = new ConfigDef();
+        define(result, STREAM_ARN_CONFIG, streamArn, "Source stream ARN. Also selects the AWS region.");
+        define(result, TOPIC_CONFIG, nonBlank, "Kafka topic for change events.");
+        define(result, WITNESS_TOPIC_CONFIG, nonBlank, "Kafka topic for checkpoint witnesses.");
+        define(result, LEDGER_TOPIC_CONFIG, nonBlank, "Kafka topic for the shard ledger.");
+        define(result, LEDGER_ID_CONFIG, nonBlank, "Ledger ID printed by the LedgerInit command.");
+        define(result, WORKER_FINGERPRINT_CONFIG, fingerprint, "Value printed by the RunningWorker command.");
+        return result;
+    }
+
+    private static void define(ConfigDef definition, String name, ConfigDef.Validator validator, String documentation) {
+        definition.define(name, ConfigDef.Type.STRING, ConfigDef.NO_DEFAULT_VALUE, validator, ConfigDef.Importance.HIGH,
+                documentation);
     }
 }

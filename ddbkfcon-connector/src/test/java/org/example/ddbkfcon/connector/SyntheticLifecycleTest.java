@@ -41,7 +41,7 @@ public class SyntheticLifecycleTest {
     private static final Map<String, String> CONNECTOR = Map.of(
             "name", "ddb", "connector.class", DdbSourceConnector.class.getName(), "tasks.max", "2",
             "transforms", "", "errors.tolerance", "none", "exactly.once.support", "required",
-            "transaction.boundary", "poll", "stream.incarnation", STREAM, "topic", "data",
+            "transaction.boundary", "poll", "stream.arn", STREAM, "topic", "data",
             "witness.topic", "witness");
     private static final Map<String, String> DIGESTS = Map.of("plugin", "a".repeat(64));
     private static final Profile SEAL = SealedAlphaProfileValidator.seal(

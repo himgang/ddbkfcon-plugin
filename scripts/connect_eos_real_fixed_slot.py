@@ -4,7 +4,6 @@ import json
 import os
 from pathlib import Path
 import signal
-import socket
 import struct
 import subprocess
 import sys
@@ -16,6 +15,7 @@ from zipfile import ZipFile
 from connect_eos_dependencies import fixture_jars
 from connect_eos_env import worker_environment
 from connect_eos_rest import ConnectRest
+from free_port import free_port
 
 NAME = 'real-fixed-slot'
 TOPIC = NAME + '-output'
@@ -25,7 +25,7 @@ STREAM = 'synthetic-fixed-slot-v1'
 CONNECTOR = 'org.example.ddbkfcon.connector.RealFixedSlotFixture'
 CONFIG = {'name': NAME, 'connector.class': CONNECTOR, 'tasks.max': '2', 'transforms': '',
           'errors.tolerance': 'none', 'exactly.once.support': 'required', 'transaction.boundary': 'poll',
-          'stream.incarnation': STREAM, 'topic': TOPIC, 'witness.topic': WITNESS}
+          'stream.arn': STREAM, 'topic': TOPIC, 'witness.topic': WITNESS}
 SHARDS = ('synthetic-a', 'synthetic-b')
 EXPECTED = [({'partition': f'{STREAM}/{shard}'}, {'sequence_number': str(900719925474099300 + i)})
             for i, shard in enumerate(SHARDS, 1)]
@@ -180,9 +180,7 @@ def exercise(root, kafka, work, broker, cluster, spawn, run, exited, broker_proc
         command(run, kafka + '/bin/kafka-topics.sh', '--bootstrap-server', bootstrap, '--create',
                 '--topic', WITNESS, '--partitions', 1, '--replication-factor', 1, '--config', 'cleanup.policy=delete')
         env[FIXTURE_ENV[1]] = str(gate)
-    with socket.socket() as s:
-        s.bind(('127.0.0.1', 0))
-        port = s.getsockname()[1]
+    port = free_port()
     properties = work / 'real-fixed-slot.properties'
     properties.write_text(f'''bootstrap.servers={bootstrap}
 group.id={NAME}-group

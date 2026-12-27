@@ -161,15 +161,61 @@ public class LedgerCoordinatorTest {
     @Test
     public void temporaryFailuresAreRetriedButNotForever() {
         coordinator.tick();
-        for (int i = 1; i < LedgerCoordinator.MAX_CONSECUTIVE_FAILURES; i++) {
+        for (int i = 0; i < 100; i++) {
             listings.add(new ConnectException("throttled"));
             coordinator.tick();
         }
         coordinator.tick();
         assertEquals(reconfigurations, 1);
         witnessFailure = new TimeoutException("slow");
-        for (int i = 1; i < LedgerCoordinator.MAX_CONSECUTIVE_FAILURES; i++) coordinator.tick();
-        assertStops("kept failing");
+        coordinator.tick();
+        now = now.plus(LedgerCoordinator.MAX_OUTAGE).minusMillis(1);
+        coordinator.tick();
+        now = now.plusMillis(1);
+        assertStops("has failed since");
+    }
+
+    @Test(timeOut = 20_000)
+    public void closeStopsTheLoopEvenIfAClientSwallowsTheInterrupt() throws Exception {
+        var listing = new java.util.concurrent.CountDownLatch(1);
+        var released = new java.util.concurrent.CountDownLatch(1);
+        var errors = new java.util.concurrent.atomic.AtomicInteger();
+        var stuck = new LedgerCoordinator(new LedgerCoordinator.Ledger() {
+            @Override public Init init() { return INIT; }
+            @Override public Map<Shard, Entry> entries() { return Map.of(); }
+            @Override public void commit(Collection<Entry> changes) { }
+        }, Map::of, () -> {
+            listing.countDown();
+            try {
+                Thread.sleep(60_000);
+            } catch (InterruptedException swallowed) {
+                // Deliberately does not restore the flag.
+            }
+            throw new ConnectException("aborted");
+        }, () -> { }, released::countDown, new TestClock());
+        stuck.start(Duration.ofMillis(1), new org.apache.kafka.connect.connector.ConnectorContext() {
+            @Override public void requestTaskReconfiguration() { }
+            @Override public void raiseError(Exception error) { errors.incrementAndGet(); }
+        });
+        listing.await();
+        stuck.close();
+        assertEquals(released.getCount(), 0);
+        assertEquals(errors.get(), 0);
+    }
+
+    @Test
+    public void onlyTheFirstObservationGetsTheLongTimeout() {
+        coordinator.tick();
+        coordinator.tick();
+        var assigned = LedgerSlot.assigned(config("a", 1), 0, "stream", ledger);
+        var timeouts = new ArrayList<Duration>();
+        var slot = new LedgerSlot(LedgerSlot.manifest(config("a", 1), DEPLOYMENT, 0, 2, assigned.keySet()), assigned, timeout -> {
+            timeouts.add(timeout);
+            return Map.of(model("a"), new Observation(new Reads(NonValue.ABSENT, NonValue.ABSENT), null));
+        }, new TestClock());
+        slot.current();
+        slot.current();
+        assertEquals(timeouts, List.of(LedgerSlot.FIRST_TIMEOUT, Duration.ofSeconds(30)));
     }
 
     @Test

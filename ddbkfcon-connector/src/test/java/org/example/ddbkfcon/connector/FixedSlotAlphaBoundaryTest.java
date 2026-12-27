@@ -23,7 +23,7 @@ public class FixedSlotAlphaBoundaryTest {
     private static final Map<String, String> CONNECTOR = Map.of(
             "name", "ddb", "connector.class", DdbSourceConnector.class.getName(), "tasks.max", "2",
             "transforms", "", "errors.tolerance", "none", "exactly.once.support", "required",
-            "transaction.boundary", "poll", "stream.incarnation", "stream", "topic", "data",
+            "transaction.boundary", "poll", "stream.arn", "stream", "topic", "data",
             "witness.topic", "witness");
     private static final Map<String, String> DIGESTS = Map.of("plugin", "a".repeat(64));
     private static final Profile SEAL = SealedAlphaProfileValidator.seal(

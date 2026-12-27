@@ -12,9 +12,11 @@ import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Properties;
 import java.util.UUID;
 import java.util.stream.Collectors;
 import org.apache.kafka.common.config.ConfigDef;
+import org.apache.kafka.common.utils.AppInfoParser;
 import org.apache.kafka.connect.connector.ConnectorContext;
 import org.apache.kafka.connect.connector.Task;
 import org.apache.kafka.connect.errors.ConnectException;
@@ -32,45 +34,24 @@ import software.amazon.awssdk.services.dynamodb.model.*;
 import software.amazon.awssdk.services.dynamodb.model.Record;
 import software.amazon.awssdk.services.dynamodb.streams.DynamoDbStreamsClient;
 
-/** Test-only plugin joining the ledger coordinator, shard discovery and SDK reader in a live worker.
- *
- * <p>Real: the ledger and its init record, topic identities, stored offsets, witnesses, task publication,
- * fencing and the age bound on unread changes. Synthetic: the stream and the sealed worker profile. */
-public final class LedgerRolloverFixture extends SourceConnector {
+/** Runs the supervised plugin against an in-memory stream, with gates that hold or crash it at chosen points.
+ * Everything else is what the supervised plugin itself does. */
+public final class LedgerRolloverFixture extends SupervisedSource {
     private static final String NAME = "ledger-rollover";
     private static final String STREAM =
             "arn:aws:dynamodb:us-east-1:000000000000:table/synthetic/stream/2026-01-01T00:00:00.000";
-    private static final String TOPIC = NAME + "-output";
-    private static final String WITNESS = NAME + "-witness";
-    private static final String LEDGER = NAME + "-ledger";
     private static final LedgerDeployment.Settings SETTINGS = new LedgerDeployment.Settings(
-            NAME, STREAM, 2, NAME + "-offsets", WITNESS, LEDGER);
+            NAME, STREAM, 2, NAME + "-output", NAME + "-offsets", NAME + "-witness", NAME + "-ledger");
     private static final Duration TIMEOUT = Duration.ofSeconds(30);
     private static final Instant CREATED = System.getenv("DDBKFCON_LIVE_CREATED") == null ? null
             : Instant.ofEpochMilli(Long.parseLong(System.getenv("DDBKFCON_LIVE_CREATED")));
     private static final int RECORDS = 3;
     private static final int PAGE = 2;
+    private static final int LARGE = 400_000;
     /** Child to parent. The children of a root appear, and the root closes, when its gate file exists. */
     private static final Map<String, String> PARENTS = Map.of("shardId-00000000000000000000-c", "shardId-00000000000000000000-a", "shardId-00000000000000000000-d", "shardId-00000000000000000000-a", "shardId-00000000000000000000-e", "shardId-00000000000000000000-b");
-    private static final Map<String, String> CONNECTOR = Map.of(
-            "name", NAME, "connector.class", DdbSourceConnector.class.getName(), "tasks.max", "2",
-            "transforms", "", "errors.tolerance", "none", "exactly.once.support", "required",
-            "transaction.boundary", "poll", "stream.incarnation", STREAM, "topic", TOPIC, "witness.topic", WITNESS);
-    private static final Map<String, String> SYNTHETIC_WORKER = Map.of(
-            "bootstrap.servers", "127.0.0.1:1", "group.id", "synthetic-group",
-            "config.storage.topic", "synthetic-config", "offset.storage.topic", "synthetic-offset",
-            "status.storage.topic", "synthetic-status", "key.converter", "synthetic-key",
-            "value.converter", "synthetic-value", "header.converter", "synthetic-header",
-            "config.providers", "", "exactly.once.source.support", "enabled");
-    private static final Deployment DEPLOYMENT =
-            new Deployment("synthetic-group", NAME, "synthetic-offset", STREAM);
-
-    private LedgerCoordinator coordinator;
-    private DdbSourceConnector delegate;
-    private String ledgerId;
 
     private static Map<String, String> client(String bootstrap) { return Map.of("bootstrap.servers", bootstrap); }
-    private static Map<String, String> client() { return client(System.getenv("DDBKFCON_LIVE_BOOTSTRAP")); }
     private static Path file(String name) { return Path.of(System.getenv("DDBKFCON_LIVE_DIR"), name); }
 
     private static void event(String text) {
@@ -81,21 +62,12 @@ public final class LedgerRolloverFixture extends SourceConnector {
         }
     }
 
-    /** The delegate keeps its sealed profile, which has no ledger settings yet. */
-    private static Map<String, String> inner(Map<String, String> properties) {
-        var config = new HashMap<>(properties);
-        config.remove("task.class");
-        if (!LEDGER.equals(config.remove("ledger.topic")) || config.remove("ledger.id") == null
-                || !LedgerRolloverFixture.class.getName().equals(config.replace("connector.class", DdbSourceConnector.class.getName()))) {
-            throw new ConnectException("Unexpected ledger fixture config");
-        }
-        return config;
-    }
+    @Override DynamoDbStreamsClient streams(String streamArn) { return new InMemoryStreams("connector"); }
+    @Override Duration interval() { return Duration.ofMillis(500); }
+    @Override public Class<? extends Task> taskClass() { return FixtureTask.class; }
 
-    @Override public void start(Map<String, String> properties) {
-        ledgerId = properties.get("ledger.id");
-        var connect = context();
-        var observed = new ConnectorContext() {
+    @Override ConnectorContext observed(ConnectorContext connect) {
+        return new ConnectorContext() {
             @Override public void requestTaskReconfiguration() {
                 // The ledger already holds the new shards here, and Connect has not heard of them.
                 if (Files.exists(file("crash-on-plan"))) {
@@ -110,68 +82,15 @@ public final class LedgerRolloverFixture extends SourceConnector {
             }
             @Override public void raiseError(Exception error) { connect.raiseError(error); }
         };
-        coordinator = LedgerCoordinator.open(client(), SETTINGS, ledgerId, new InMemoryStreams("connector"), observed);
-        delegate = new DdbSourceConnector(() -> evidence(coordinator.manifest(DEPLOYMENT)));
-        delegate.start(inner(properties));
-        coordinator.start(Duration.ofMillis(500), observed);
     }
 
-    @Override public Class<? extends Task> taskClass() { return FixtureTask.class; }
-    @Override public List<Map<String, String>> taskConfigs(int maxTasks) {
-        return delegate.taskConfigs(maxTasks).stream().map(config -> {
-            var published = new HashMap<>(config);
-            published.put("connector.class", getClass().getName());
-            published.put("ledger.topic", LEDGER);
-            published.put("ledger.id", ledgerId);
-            return Map.copyOf(published);
-        }).toList();
-    }
-    @Override public void stop() {
-        if (delegate != null) delegate.stop();
-        if (coordinator != null) coordinator.close();
-    }
-    @Override public ConfigDef config() { return new ConfigDef(); }
-    @Override public String version() { return "0.1.0-SNAPSHOT"; }
-    @Override public ExactlyOnceSupport exactlyOnceSupport(Map<String, String> properties) {
-        return ExactlyOnceSupport.SUPPORTED;
-    }
-
-    private static FixedSlotAlphaBoundary.Evidence evidence(Manifest manifest) {
-        var digests = Map.of("synthetic-artifact", "0".repeat(64));
-        var worker = FixedSlotAlphaBoundary.properties(SYNTHETIC_WORKER);
-        var seal = SealedAlphaProfileValidator.seal(new Pins("synthetic-profile", "synthetic-cluster", STREAM,
-                2, TOPIC, WITNESS, digests), worker, FixedSlotAlphaBoundary.properties(CONNECTOR));
-        return new FixedSlotAlphaBoundary.Evidence(seal,
-                new FixedSlotAlphaBoundary.WorkerLaunch(worker, worker, "3.9.1", "synthetic-cluster", digests),
-                new VerifiedFresh(seal), manifest, new PublishedHead(manifest),
-                manifest.slots().stream().flatMap(slot -> slot.shards().stream()).collect(Collectors.toSet()));
-    }
-
-    public static final class FixtureTask extends SourceTask {
-        private DdbSourceTask delegate;
-        private StoredCheckpointReader stored;
-
-        @Override public void start(Map<String, String> properties) {
-            var config = inner(properties);
-            int slot = Integer.parseInt(config.get("alpha.slot"));
-            var assigned = LedgerSlot.assigned(config, slot, STREAM,
-                    LedgerDeployment.read(client(), SETTINGS, properties.get("ledger.id"), TIMEOUT));
-            var manifest = LedgerSlot.manifest(config, DEPLOYMENT, slot, 2, assigned.keySet());
-            stored = StoredCheckpointReader.open(client(), WITNESS, assigned.keySet(), context.offsetStorageReader());
-            // The worker's clock appears to have moved on while it was stopped.
-            var clock = Files.exists(file("day-later")) ? Clock.offset(Clock.systemUTC(), Duration.ofHours(24)) : Clock.systemUTC();
-            var evidence = new LedgerSlot(manifest, assigned, stored::observe, clock);
-            delegate = new DdbSourceTask(SyntheticFixedSlotRuntime.withSdk(slot, () -> evidence(manifest), evidence,
-                    clock, new SdkFixedSlotReader(new InMemoryStreams(UUID.randomUUID().toString()), TOPIC, WITNESS)));
-            delegate.start(config);
+    public static final class FixtureTask extends SupervisedTask {
+        @Override DynamoDbStreamsClient streams(String streamArn) { return new InMemoryStreams(UUID.randomUUID().toString()); }
+        @Override Class<? extends SupervisedSource> plugin() { return LedgerRolloverFixture.class; }
+        /** The worker's clock appears to have moved on while it was stopped. */
+        @Override Clock clock() {
+            return Files.exists(file("day-later")) ? Clock.offset(Clock.systemUTC(), Duration.ofHours(24)) : Clock.systemUTC();
         }
-
-        @Override public List<SourceRecord> poll() { return delegate.poll(); }
-        @Override public void stop() {
-            if (delegate != null) delegate.stop();
-            if (stored != null) stored.close();
-        }
-        @Override public String version() { return "0.1.0-SNAPSHOT"; }
     }
 
     private static final class InMemoryStreams implements DynamoDbStreamsClient {
@@ -225,6 +144,17 @@ public final class LedgerRolloverFixture extends SourceConnector {
             var parts = request.shardIterator().split(":");
             var shard = parts[0];
             int index = Integer.parseInt(parts[1]);
+            if (shard.equals("shardId-00000000000000000000-a") && Files.exists(file("hold-read"))) {
+                // An AWS call in flight: whatever it returns arrives after the hold, however long that is.
+                event("READING " + instance);
+                try {
+                    while (Files.exists(file("hold-read"))) Thread.sleep(50);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    throw software.amazon.awssdk.core.exception.AbortedException.create("stopped", e);
+                }
+                event("RETURNED " + instance);
+            }
             boolean closed = closed(shard);
             // A root keeps its last record back until it closes.
             int visible = PARENTS.containsKey(shard) || closed ? RECORDS : PAGE;
@@ -236,6 +166,13 @@ public final class LedgerRolloverFixture extends SourceConnector {
 
         private static Record record(String shard, int index) {
             var id = Map.of("id", AttributeValue.fromS(shard + "/" + index));
+            // Two images near DynamoDB's 400 KB item limit. JSON escaping makes each six times larger.
+            if (shard.equals("shardId-00000000000000000000-b") && index == 2) {
+                var large = Map.of("id", id.get("id"), "pad", AttributeValue.fromS("\u0001".repeat(LARGE)));
+                return Record.builder().eventID(shard + "/" + index).eventName(OperationType.MODIFY).dynamodb(
+                        StreamRecord.builder().sequenceNumber(sequence(shard, index)).approximateCreationDateTime(CREATED).keys(id)
+                                .oldImage(large).newImage(large).build()).build();
+            }
             return Record.builder().eventID(shard + "/" + index).eventName(OperationType.INSERT).dynamodb(
                     StreamRecord.builder().sequenceNumber(sequence(shard, index)).approximateCreationDateTime(CREATED).keys(id).newImage(id).build()).build();
         }

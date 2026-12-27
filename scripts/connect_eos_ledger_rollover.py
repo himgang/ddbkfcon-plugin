@@ -3,26 +3,29 @@ import json
 import os
 from pathlib import Path
 import signal
-import socket
 import struct
 import subprocess
 import time
+from types import SimpleNamespace
 from urllib.error import URLError
 
 from connect_eos_env import worker_environment
 from connect_eos_live_reader import STREAM, stage, text, unescape, url
 from connect_eos_rest import ConnectRest
+from free_port import free_port
 
 NAME = 'ledger-rollover'
 TOPIC, WITNESS, OFFSETS, LEDGER = (f'{NAME}-{kind}' for kind in ('output', 'witness', 'offsets', 'ledger'))
 CLASS = 'org.example.ddbkfcon.connector.LedgerRolloverFixture'
 CONFIG = {'name': NAME, 'connector.class': CLASS, 'tasks.max': '2', 'transforms': '', 'errors.tolerance': 'none',
-          'exactly.once.support': 'required', 'transaction.boundary': 'poll', 'stream.incarnation': STREAM,
+          'exactly.once.support': 'required', 'transaction.boundary': 'poll', 'stream.arn': STREAM,
           'topic': TOPIC, 'witness.topic': WITNESS, 'ledger.topic': LEDGER}
 # Stream shard IDs are at least 28 characters.
 A, B, C, D, E = (f'shardId-{0:020d}-{letter}' for letter in 'abcde')
 PARENTS = {C: A, D: A, E: B}
 RECORDS = 3
+# LedgerDeployment.MAX_MESSAGE_BYTES, and the fixture's LARGE.
+MAX_MESSAGE, LARGE = 8 << 20, 400_000
 
 
 def check_output(rows, expected):
@@ -66,22 +69,20 @@ def chains(rows):
     return result
 
 
-def exercise(root, kafka, work, broker, cluster, spawn, run, exited, broker_process):
-    work = Path(work).resolve()
-    bootstrap = f'127.0.0.1:{broker}'
-    plugins = stage(root, kafka, work, run, NAME, 'LedgerRolloverFixture')
+def stopped(pid):
+    # The state follows the command name, which is in parentheses and may contain spaces.
+    return all(stat.read_text().rpartition(')')[2].split()[0] == 'T' for stat in Path(f'/proc/{pid}/task').glob('*/stat'))
+
+
+def deploy(kafka, work, bootstrap, cluster, plugins, config, run):
+    """Follow docs/supervised-aws-test.md: topics, worker file, init, fingerprint, approval file."""
     classpath = f'{kafka}/libs/*:{plugins / NAME}/*'
-    for topic, options in ((TOPIC, []), (WITNESS, ['retention.ms=-1', 'retention.bytes=-1']),
+    for topic, options in ((TOPIC, [f'max.message.bytes={MAX_MESSAGE}']), (WITNESS, ['retention.ms=-1', 'retention.bytes=-1']),
                            (OFFSETS, ['cleanup.policy=compact']), (LEDGER, ['cleanup.policy=compact'])):
         run(['timeout', '-k', '5s', '30s', kafka + '/bin/kafka-topics.sh', '--bootstrap-server', bootstrap,
              '--create', '--topic', topic, '--partitions', '1', '--replication-factor', '1',
              *(arg for option in options for arg in ('--config', option))])
-    gates = work / 'gates'
-    gates.mkdir()
-    env = {k: v for k, v in worker_environment(os.environ).items() if not k.startswith('DDBKFCON_')}
-    with socket.socket() as s:
-        s.bind(('127.0.0.1', 0))
-        port = s.getsockname()[1]
+    port, second_port = free_port(), free_port()
     properties = work / 'worker.properties'
     properties.write_text(f'''bootstrap.servers={bootstrap}
 group.id={NAME}-group
@@ -95,15 +96,19 @@ offset.storage.partitions=1
 status.storage.partitions=1
 key.converter=org.apache.kafka.connect.converters.ByteArrayConverter
 value.converter=org.apache.kafka.connect.converters.ByteArrayConverter
+header.converter=org.apache.kafka.connect.storage.SimpleHeaderConverter
 exactly.once.source.support=enabled
+config.providers=
 listeners=http://127.0.0.1:{port}
 rest.advertised.host.name=127.0.0.1
 plugin.path={plugins}
 plugin.discovery=service_load
+scheduled.rebalance.max.delay.ms=2000
+producer.max.request.size={MAX_MESSAGE}
 topic.creation.enable=false
 ''')
     connector = work / 'connector.properties'
-    connector.write_text(''.join(f'{key}={value}\n' for key, value in CONFIG.items()))
+    connector.write_text(''.join(f'{key}={value}\n' for key, value in config.items()))
 
     def java(main, *args):
         output = work / 'java.out'
@@ -116,8 +121,30 @@ topic.creation.enable=false
         'coordination.LedgerInit', str(properties), str(connector), '--confirm-first-start')
         if line.startswith('ledger.id='))
 
+    fingerprint_file = work / 'fingerprint.out'
+    with fingerprint_file.open('w') as stream:
+        run(['timeout', '-k', '5s', '60s', 'env', f'CLASSPATH={plugins / NAME}/*', kafka + '/bin/kafka-run-class.sh',
+             'org.example.ddbkfcon.connector.RunningWorker', str(plugins / NAME)], stdout=stream)
+    fingerprint = fingerprint_file.read_text().strip().removeprefix('worker.fingerprint=')
+    approved = {**config, 'ledger.id': ledger_id, 'worker.fingerprint': fingerprint}
+    approval = plugins / NAME / 'supervised.properties'
+    approval.write_text(''.join(f'{key}={value}\n' for key, value in {**approved, 'kafka.cluster.id': cluster}.items()))
+    return SimpleNamespace(properties=properties, port=port, second_port=second_port, java=java, approved=approved,
+                           approval=approval)
+
+
+def exercise(root, kafka, work, broker, cluster, spawn, run, exited, broker_process, *, frozen=False):
+    work = Path(work).resolve()
+    bootstrap = f'127.0.0.1:{broker}'
+    plugins = stage(root, kafka, work, run, NAME, 'LedgerRolloverFixture')
+    deployed = deploy(kafka, work, bootstrap, cluster, plugins, CONFIG, run)
+    properties, port, second_port, java = deployed.properties, deployed.port, deployed.second_port, deployed.java
+    ledger_id = deployed.approved['ledger.id']
+    gates = work / 'gates'
+    gates.mkdir()
+    env = {k: v for k, v in worker_environment(os.environ).items() if not k.startswith('DDBKFCON_')}
     created = int(time.time() * 1000)
-    env |= {'DDBKFCON_LIVE_BOOTSTRAP': bootstrap, 'DDBKFCON_LIVE_DIR': str(gates), 'DDBKFCON_LIVE_CREATED': str(created)}
+    env |= {'DDBKFCON_LIVE_DIR': str(gates), 'DDBKFCON_LIVE_CREATED': str(created)}
 
     def ledger(action='read'):
         rows = [line.split()[1:] for line in java('connector.LedgerRolloverFixture$Tool', bootstrap, ledger_id, action)
@@ -127,9 +154,9 @@ topic.creation.enable=false
     request = ConnectRest(port).request
     base = '/connectors/' + NAME
 
-    def start_worker():
-        with (work / 'worker.log').open('a') as log:
-            return spawn([kafka + '/bin/connect-distributed.sh', str(properties)], stdout=log,
+    def start_worker(config=properties, log_name='worker.log'):
+        with (work / log_name).open('a') as log:
+            return spawn([kafka + '/bin/connect-distributed.sh', str(config)], stdout=log,
                          stderr=subprocess.STDOUT, env=env)
 
     def wait(check, label, *, worker_may_exit=False):
@@ -200,12 +227,59 @@ topic.creation.enable=false
     info = wait(lambda: request('/', timeout=2), 'worker identity')
     if info.get('version') != '3.9.1' or info.get('kafka_cluster_id') != cluster:
         raise AssertionError(f'Unexpected worker identity: {info!r}')
-    request('/connectors', 'POST', {'name': NAME, 'config': {**CONFIG, 'ledger.id': ledger_id}}, timeout=60)
+    request('/connectors', 'POST', {'name': NAME, 'config': deployed.approved}, timeout=60)
     wait(lambda: running() and assignments() == (A, B), 'discovered roots in task configs')
     wait(lambda: running() and counts() == {A: 2, B: 2}, 'first records of both roots')
+    large = [json.loads(value) for _, value in read(TOPIC) if len(value) > 1 << 20]
+    if len(large) != 1 or any(large[0][image]['pad']['data'] != '\x01' * LARGE for image in ('before', 'after')):
+        raise AssertionError('The large event was lost or changed')
+    print('LARGE: an event with two 400 KB images was committed intact', flush=True)
     a, b = ('0', 'STARTED', '1', 'null'), ('1', 'STARTED', '1', 'null')
     wait(lambda: ledger() == {A: a, B: b}, 'both roots STARTED in the ledger')
     print('ROLLOVER: first discovery planned and started both roots', flush=True)
+
+    if frozen:
+        # A task of the first worker is waiting for a Streams response when the whole worker freezes.
+        (gates / 'hold-read').touch()
+        stale = wait(lambda: next((line.split()[1] for line in events() if line.startswith('READING')), None), 'a read in flight')
+        first = worker
+        os.killpg(first.pid, signal.SIGSTOP)
+        # Under load, threads can keep running for a moment after the signal is sent.
+        wait(lambda: stopped(first.pid), 'every thread of the first worker to stop')
+        (gates / f'split-{A}').touch()
+        (gates / 'hold-read').unlink()
+        second = work / 'second.properties'
+        second.write_text(properties.read_text().replace(f'127.0.0.1:{port}', f'127.0.0.1:{second_port}'))
+        worker = start_worker(second, 'second.log')
+        request = ConnectRest(second_port).request
+        after_split = {A: 3, B: 2, C: 3, D: 3}
+        wait(lambda: counts() == after_split, 'the replacement to finish the shard and its children')
+        check_output(read(TOPIC), after_split)
+        if f'RETURNED {stale}' in events():
+            raise AssertionError(f'The first worker was not frozen: {events()!r}')
+        committed = read(WITNESS)
+        print('FROZEN: the replacement worker finished the shard and its children', flush=True)
+
+        os.killpg(first.pid, signal.SIGCONT)
+        wait(lambda: f'RETURNED {stale}' in events(), 'the stale read to return')
+        log = work / 'worker.log'
+        wait(lambda: any(word in log.read_text() for word in ('ProducerFencedException', 'InvalidProducerEpochException')),
+             'Kafka to reject the first worker')
+        time.sleep(5)
+        if exited(first) or read(WITNESS) != committed or counts() != after_split:
+            raise AssertionError('The woken worker changed committed state')
+        wait(running, 'a healthy connector after the first worker woke')
+        print('WOKEN: the first worker wrote nothing', flush=True)
+        print('\n'.join(sorted({line[26:240] for line in log.read_text().splitlines()
+                                 if 'fenced' in line.lower() or 'took over' in line})[:12]), flush=True)
+        (gates / f'split-{B}').touch()
+        final = {**after_split, B: 3, E: 3}
+        wait(lambda: running() and counts() == final, 'a later shard to be read')
+        check_output(read(TOPIC), final)
+        chains(read(WITNESS))
+        print('PASS: a worker frozen during a read and replaced could not commit its late records; '
+              'every record once, and later shards still start', flush=True)
+        return
 
     # Crash 1: the parent's SHARD_END is committed, but the held coordinator has not recorded it.
     (gates / 'hold-listing').touch()

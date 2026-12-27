@@ -21,6 +21,9 @@ Before the post-commit case starts its worker, `StoredCheckpointProbe` runs that
 
 ```sh
 CONNECT_LEDGER_ROLLOVER_ONLY=1 bash scripts/test-connect-eos.sh --docker
+CONNECT_LEDGER_FROZEN_WORKER_ONLY=1 bash scripts/test-connect-eos.sh --docker
+CONNECT_SUPERVISED_PLUGIN_ONLY=1 bash scripts/test-connect-eos.sh --docker
+CONNECT_AWS_REHEARSAL_ONLY=1 bash scripts/test-connect-eos.sh --docker
 ```
 
 `LedgerRolloverFixture` joins the ledger, discovery and reader. The runner creates the ledger with the real `init` command, then starts a stream of two roots. One root splits into two children and the other later gets one child.
@@ -34,5 +37,5 @@ The runner checks that every record is committed once, that children come after 
 
 ## Limits
 
-- Source data, worker pins, ownership, freshness and retention evidence are synthetic. The head attestation is built from the observations it approves, so it is not evidence of a trustworthy authority.
+- In the first two cases, source data, worker pins, ownership, freshness and retention evidence are synthetic. The supervised plugin case installs the real [supervised plugin](../../docs/supervised-aws-test.md) in a worker without a network. The rollover and frozen worker cases run that plugin's code with an in-memory stream, and check the running worker's real settings and JAR files. The frozen worker case stops a whole worker during a read, lets another finish the shard, then wakes the first. The head attestation is built from the observations it approves, so it is not evidence of a trustworthy authority.
 - The rollover case uses the real age bound, but no stream here ever trims a record. There is no stale-writer or real DynamoDB Streams coverage.
