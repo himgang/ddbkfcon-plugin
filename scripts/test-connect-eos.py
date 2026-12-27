@@ -54,7 +54,7 @@ def run(args, **kwargs):
         time.sleep(.1)
     status = os.waitid(os.P_PID, process.pid, os.WEXITED | os.WNOWAIT)
     if status.si_code != os.CLD_EXITED or status.si_status:
-        raise SystemExit(f'{args[0]} failed: {status.si_status}')
+        raise SystemExit(f'Command failed ({status.si_status}): ' + ' '.join(map(str, args)))
     return process
 
 def stop_all():
@@ -146,8 +146,15 @@ auto.create.topics.enable=false
             raise SystemExit('Broker did not start')
         # Verify the generated cluster identity before starting the worker.
         check = os.path.join(work, 'identity.txt')
-        with open(check, 'w') as output:
-            run(['timeout', '-k', '5s', '30s', kafka + '/bin/kafka-cluster.sh', 'cluster-id', '--bootstrap-server', f'127.0.0.1:{broker}'], stdout=output, stderr=subprocess.STDOUT)
+        try:
+            with open(check, 'w') as output:
+                run(['timeout', '-k', '5s', '30s', kafka + '/bin/kafka-cluster.sh', 'cluster-id', '--bootstrap-server', f'127.0.0.1:{broker}'], stdout=output, stderr=subprocess.STDOUT)
+        except SystemExit:
+            # Both logs live in scratch space that is deleted on exit.
+            for name in ('identity.txt', 'broker.log'):
+                with open(os.path.join(work, name)) as f:
+                    print(f'--- {name}\n' + ''.join(f.readlines()[-60:]), file=sys.stderr, flush=True)
+            raise
         text = open(check).read()
         if cluster not in text:
             raise SystemExit('Cluster identity mismatch: ' + text)
@@ -169,6 +176,14 @@ auto.create.topics.enable=false
             exercise(root, kafka, work, broker, cluster, spawn, run, exited, child,
                      restart=real_restart, checkpoint_batch=checkpoint_batch, crash=real_crash,
                      precommit_crash=precommit_crash)
+            raise SystemExit(0)
+        live = os.environ.get('CONNECT_LIVE_READER_ONLY') == '1'
+        live_precommit = os.environ.get('CONNECT_LIVE_READER_PRECOMMIT_CRASH_ONLY') == '1'
+        if live and live_precommit:
+            raise SystemExit('Select one live reader case')
+        if live or live_precommit:
+            from connect_eos_live_reader import exercise
+            exercise(root, kafka, work, broker, cluster, spawn, run, exited, child, precommit=live_precommit)
             raise SystemExit(0)
         transfer = os.environ.get('CONNECT_MULTI_TASK_TRANSFER_ONLY') == '1'
         restart = os.environ.get('CONNECT_MULTI_TASK_RESTART_ONLY') == '1'

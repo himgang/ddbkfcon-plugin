@@ -63,6 +63,20 @@ public final class CheckpointRecoveryAdapter {
         }
     }
 
+    /** The decoded stored checkpoint, or null when the observation holds none for this shard. */
+    static CheckpointWireCodec.Checkpoint checkpoint(Read offset, CheckpointWireCodec.Shard shard) {
+        try {
+            return offset instanceof Present value ? CheckpointWireCodec.decodeCheckpoint(value.bytes, shard) : null;
+        } catch (IllegalArgumentException malformed) {
+            return null;
+        }
+    }
+
+    /** The decoded observed witness, or null when there is none. Decoding does not attest it as the head. */
+    public static Witness witness(Read read, Shard shard) {
+        return decodeWitness(read, new CheckpointWireCodec.Shard(shard.streamIncarnation(), shard.shardId()), shard).value();
+    }
+
     public static CheckpointWireCodec.Checkpoint toWire(Checkpoint model) {
         var position = switch (model.position()) {
             case Sequence sequence -> new CheckpointWireCodec.Sequence(sequence.exact());
