@@ -49,7 +49,7 @@ The table needs a string partition key named `id`, no sort key, and a stream wit
 
 ## AWS access
 
-Credentials come from the AWS SDK's default chain in the worker's environment. The connector's role needs only this, on the test table's stream:
+Credentials come from the AWS SDK's default chain in the worker's environment. The [setup script](aws-test-setup.md) creates the table and both identities. The connector's identity needs only this, on the test table's stream:
 
 ```json
 {
