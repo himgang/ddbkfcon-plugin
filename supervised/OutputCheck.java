@@ -36,6 +36,7 @@ public final class OutputCheck {
     private static final Duration TIMEOUT = Duration.ofSeconds(60);
     private static final ObjectMapper JSON = new ObjectMapper();
 
+    private final Path journal;
     private final String run;
     private final long[] confirmed;
     private final long[] seen;
@@ -44,11 +45,22 @@ public final class OutputCheck {
     private long latest = Long.MIN_VALUE;
     private long other;
 
-    private OutputCheck(List<String> journal) {
-        var header = journal.getFirst().split(" ");
+    private OutputCheck(Path file) throws IOException {
+        journal = file;
+        var header = lines().getFirst().split(" ");
         run = header[1];
         confirmed = new long[Integer.parseInt(header[2])];
         seen = new long[confirmed.length];
+    }
+
+    /** The writer may still be running, so ignore a line it has not finished. */
+    private List<String> lines() throws IOException {
+        var text = Files.readString(journal);
+        return text.substring(0, text.lastIndexOf('\n')).lines().toList();
+    }
+
+    private void loadConfirmed() throws IOException {
+        var journal = lines();
         for (var line : journal.subList(1, journal.size())) {
             var parts = line.split(" ");
             int key = Integer.parseInt(parts[0]);
@@ -68,9 +80,7 @@ public final class OutputCheck {
         settings.put("enable.auto.commit", "false");
         settings.put("allow.auto.create.topics", "false");
         var topic = LedgerInit.load(Path.of(args[1])).get(SourceConfig.TOPIC_CONFIG);
-        // The writer may still be running, so ignore a line it has not finished.
-        var text = Files.readString(Path.of(args[2]));
-        var check = new OutputCheck(text.substring(0, text.lastIndexOf('\n')).lines().toList());
+        var check = new OutputCheck(Path.of(args[2]));
         try (var consumer = new KafkaConsumer<>(settings, new ByteArrayDeserializer(), new ByteArrayDeserializer())) {
             System.exit(check.read(consumer, topic));
         } catch (IllegalStateException contradiction) {
@@ -92,6 +102,8 @@ public final class OutputCheck {
                 accept(JSON.readTree(record.value()), record.timestamp());
             }
         }
+        // Only now: read earlier, a journal still being written would lack changes that are already in Kafka.
+        loadConfirmed();
         long total = 0;
         long missing = 0;
         for (int key = 0; key < seen.length; key++) {

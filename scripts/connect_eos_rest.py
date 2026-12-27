@@ -1,6 +1,8 @@
 """Restricted REST client for the trusted synthetic Connect experiment."""
+import io
 import json
 import time
+import urllib.error
 import urllib.request
 
 
@@ -81,9 +83,19 @@ class ConnectRest:
         payload = None if data is None else json.dumps(data).encode()
         req = urllib.request.Request(self.base + path, data=payload, method=method,
                                      headers={'Content-Type': 'application/json'})
-        with self.opener.open(req, timeout=timeout) as response:
-            body = response.read()
-            return body if raw else (json.loads(body) if body else None)
+        deadline = time.monotonic() + timeout
+        while True:
+            try:
+                with self.opener.open(req, timeout=max(.1, deadline - time.monotonic())) as response:
+                    body = response.read()
+                    return body if raw else (json.loads(body) if body else None)
+            except urllib.error.HTTPError as error:
+                body = error.read()
+                # Connect refuses reads for a moment while it reassigns work. Only a read is safe to repeat.
+                if method != 'GET' or b'a rebalance is expected' not in body or time.monotonic() + .2 >= deadline:
+                    raise urllib.error.HTTPError(error.url, error.code, error.msg, error.headers,
+                                                 io.BytesIO(body)) from None
+            time.sleep(.2)
 
 
 def await_factory_offset(request, partition, sequence, timeout=30, interval=0.2):
