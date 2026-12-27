@@ -2,7 +2,7 @@
 
 Reviewed 2026-12-27, by the same author as most of the code. **It does not replace the independent review the release gates require.**
 
-**Verdict: not ready for AWS yet.** Recovery, rollover, takeover and the age bound work together on a real Kafka broker with a simulated stream. The blockers it found were missing pieces, not errors in that logic, and are closed locally. One piece remains.
+**Verdict: not ready for AWS yet.** Recovery, rollover, takeover and the age bound work together on a real Kafka broker with a simulated stream. The blockers it found were missing pieces, not errors in that logic, and are closed locally. The tools for the test itself are still missing.
 
 ## Fixed during this review
 
@@ -30,7 +30,9 @@ Limits of these fixes:
 
 ## Still needed before the AWS test
 
-- **A plugin that can start.** The public connector still refuses to, by design. The test needs a separate supervised build that joins these parts with the real client, as the local fixture does with a simulated one.
+- **Tools for the test itself.** Step 1 needs a read-only stream check. Steps 2 to 4 need a writer with known sequences and a checker that compares them with the Kafka topic. Neither exists.
+
+The plugin that joins these parts now exists as a [separate supervised build](supervised-aws-test.md). The rollover and frozen worker cases run that same class with a simulated stream. With the real client it has run only in a container without a network.
 
 ## Measure during the AWS test
 
