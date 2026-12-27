@@ -11,10 +11,11 @@ def row(shard, index):
     return b'', json.dumps({'after': {'id': {'type': 'S', 'data': f'{shard}/{index}'}}}).encode()
 
 
-def witness(shard, kind, generation, previous=None):
+def witness(shard, kind, generation, previous=None, since=5):
     key = text(STREAM) + text(shard)
     checkpoint = b'C\x01' + key + bytes((kind, 1)) + text('7') + text('batch') + struct.pack('>q', generation)
-    return checkpoint, (key, b'W\x01' + checkpoint + (b'\x02' + previous if previous else b'\x01'))
+    return checkpoint, (key, b'W\x02' + checkpoint + (b'\x02' + previous if previous else b'\x01')
+                         + struct.pack('>q', since))
 
 
 class LedgerRolloverOracleTest(unittest.TestCase):
@@ -30,8 +31,8 @@ class LedgerRolloverOracleTest(unittest.TestCase):
     def test_chain_rejects_gaps_restarts_and_continuing_after_the_end(self):
         first, one = witness(A, 1, 1)
         second, two = witness(A, 2, 2, first)
-        self.assertEqual([(kind, gen) for _, kind, gen in chains([one, two])[A]], [(1, 1), (2, 2)])
-        for bad in ([two], [one, one], [one, two, witness(A, 1, 2, second)[1]],
+        self.assertEqual([(kind, gen) for _, kind, gen, _ in chains([one, two])[A]], [(1, 1), (2, 2)])
+        for bad in ([two], [one, one], [one, witness(A, 2, 2, first, since=4)[1]], [one, two, witness(A, 1, 2, second)[1]],
                     [witness(A, 1, 2)[1], witness(A, 1, 1, witness(A, 1, 2)[0])[1]]):
             with self.subTest(rows=len(bad)), self.assertRaises(AssertionError):
                 chains(bad)

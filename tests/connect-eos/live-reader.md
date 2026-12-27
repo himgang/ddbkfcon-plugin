@@ -28,10 +28,11 @@ CONNECT_LEDGER_ROLLOVER_ONLY=1 bash scripts/test-connect-eos.sh --docker
 - **Crash 1:** the worker is killed after a parent's `SHARD_END` commits but before the ledger records it.
 - **Crash 2:** the worker halts after the ledger holds the children but before Connect is told to publish them.
 - **Takeover:** another instance opens the ledger. The connector must fail without planning the next child, while its running tasks finish their shards. A restart then recovers.
+- **A day offline:** the worker restarts with its task clock 24 hours ahead. Both tasks must refuse to read, although the stream would still answer.
 
 The runner checks that every record is committed once, that children come after their parents, and that the witness chains, ledger entries and REST offsets agree.
 
 ## Limits
 
 - Source data, worker pins, ownership, freshness and retention evidence are synthetic. The head attestation is built from the observations it approves, so it is not evidence of a trustworthy authority.
-- There is no retention expiry, stale-writer or real DynamoDB Streams coverage.
+- The rollover case uses the real age bound, but no stream here ever trims a record. There is no stale-writer or real DynamoDB Streams coverage.

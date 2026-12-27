@@ -16,6 +16,7 @@ package org.example.ddbkfcon.coordination;
 import static org.example.ddbkfcon.coordination.ShardLedger.*;
 import static org.testng.Assert.*;
 
+import java.time.Instant;
 import java.util.Arrays;
 import java.util.HexFormat;
 import java.util.List;
@@ -33,14 +34,15 @@ public class ShardLedgerTest {
     private static final Shard SHARD = new Shard("stream", "shard");
     private static final Shard CHILD = new Shard("stream", "child");
     private static final Binding BINDING = new Binding("cluster", "ddb", "stream", 2, "offsets-id", "witness-id", "ledger-id");
-    private static final Init INIT = new Init("ledger-1", BINDING);
+    private static final Instant T0 = Instant.EPOCH;
+    private static final Init INIT = new Init("ledger-1", BINDING, T0);
 
     private static final Checkpoint ONE = checkpoint("1", Kind.PROGRESS);
     private static final Checkpoint TWO = checkpoint("2", Kind.PROGRESS);
     private static final Checkpoint THREE = checkpoint("3", Kind.PROGRESS);
     private static final Checkpoint END = checkpoint("4", Kind.SHARD_END);
 
-    private static final Entry PLANNED = plan(INIT, Map.of(), SHARD, 1, null, TrimHorizon.INSTANCE, 1);
+    private static final Entry PLANNED = plan(INIT, Map.of(), SHARD, 1, null, TrimHorizon.INSTANCE, T0, 1);
     private static final Entry STARTED = advance(PLANNED, new Mark(0, 20, TWO));
     private static final Entry FINISHED = advance(STARTED, new Mark(0, 40, END));
 
@@ -105,7 +107,7 @@ public class ShardLedgerTest {
     @Test
     public void entryForAnotherShardOrOlderPlanHalts() {
         assertEquals(decide(CHILD, PLANNED, new Reads(NonValue.ABSENT, NonValue.ABSENT), null).action(), Action.HALT);
-        var replanned = plan(INIT, Map.of(), SHARD, 1, null, TrimHorizon.INSTANCE, 2);
+        var replanned = plan(INIT, Map.of(), SHARD, 1, null, TrimHorizon.INSTANCE, T0, 2);
         assertEquals(decide(SHARD, replanned, new Reads(offset(ONE), witness(ONE)), at(10)).reason(),
                 "stored state predates the plan");
     }
@@ -128,15 +130,15 @@ public class ShardLedgerTest {
     @Test
     public void childIsPlannedOnlyAfterItsParentFinishes() {
         for (var parent : List.of(PLANNED, STARTED)) {
-            assertRejected("not finished", () -> plan(INIT, Map.of(SHARD, parent), CHILD, 0, "shard", TrimHorizon.INSTANCE, 1));
+            assertRejected("not finished", () -> plan(INIT, Map.of(SHARD, parent), CHILD, 0, "shard", TrimHorizon.INSTANCE, T0, 1));
         }
-        assertRejected("not finished", () -> plan(INIT, Map.of(), CHILD, 0, "shard", TrimHorizon.INSTANCE, 1));
-        var child = plan(INIT, Map.of(SHARD, FINISHED), CHILD, 0, "shard", TrimHorizon.INSTANCE, 1);
+        assertRejected("not finished", () -> plan(INIT, Map.of(), CHILD, 0, "shard", TrimHorizon.INSTANCE, T0, 1));
+        var child = plan(INIT, Map.of(SHARD, FINISHED), CHILD, 0, "shard", TrimHorizon.INSTANCE, T0, 1);
         assertEquals(child.status(), Status.PLANNED);
-        assertRejected("already planned", () -> plan(INIT, Map.of(SHARD, FINISHED), SHARD, 1, null, TrimHorizon.INSTANCE, 2));
-        assertRejected("slot outside", () -> plan(INIT, Map.of(), SHARD, 2, null, TrimHorizon.INSTANCE, 1));
-        assertRejected("another stream", () -> plan(INIT, Map.of(), new Shard("other", "shard"), 0, null, TrimHorizon.INSTANCE, 1));
-        assertRejected("own parent", () -> new Entry(SHARD, 0, "shard", TrimHorizon.INSTANCE, 1, Status.PLANNED, null));
+        assertRejected("already planned", () -> plan(INIT, Map.of(SHARD, FINISHED), SHARD, 1, null, TrimHorizon.INSTANCE, T0, 2));
+        assertRejected("slot outside", () -> plan(INIT, Map.of(), SHARD, 2, null, TrimHorizon.INSTANCE, T0, 1));
+        assertRejected("another stream", () -> plan(INIT, Map.of(), new Shard("other", "shard"), 0, null, TrimHorizon.INSTANCE, T0, 1));
+        assertRejected("own parent", () -> new Entry(SHARD, 0, "shard", TrimHorizon.INSTANCE, T0, 1, Status.PLANNED, null));
     }
 
     @Test
@@ -150,19 +152,19 @@ public class ShardLedgerTest {
         assertRejected("already finished", () -> advance(FINISHED, new Mark(0, 50, THREE)));
         assertRejected("does not belong", () -> advance(PLANNED, new Mark(0, 1,
                 new Checkpoint(1, CHILD, new Sequence("s"), "b", 1, Kind.PROGRESS))));
-        assertRejected("mark does not match", () -> new Entry(SHARD, 0, null, TrimHorizon.INSTANCE, 1, Status.STARTED, null));
-        assertRejected("does not belong", () -> new Entry(SHARD, 0, null, TrimHorizon.INSTANCE, 1, Status.FINISHED, STARTED.mark()));
+        assertRejected("mark does not match", () -> new Entry(SHARD, 0, null, TrimHorizon.INSTANCE, T0, 1, Status.STARTED, null));
+        assertRejected("does not belong", () -> new Entry(SHARD, 0, null, TrimHorizon.INSTANCE, T0, 1, Status.FINISHED, STARTED.mark()));
     }
 
     @Test
     public void recordsRoundTrip() {
         assertEquals(ShardLedgerCodec.decodeInit(ShardLedgerCodec.encodeInit(INIT)), INIT);
-        var exactChild = plan(INIT, Map.of(SHARD, FINISHED), CHILD, 0, "shard", new ExactSequence("seq-9"), 7);
+        var exactChild = plan(INIT, Map.of(SHARD, FINISHED), CHILD, 0, "shard", new ExactSequence("seq-9"), T0, 7);
         for (var entry : List.of(PLANNED, STARTED, FINISHED, exactChild)) {
             assertEquals(ShardLedgerCodec.decodeEntry(ShardLedgerCodec.encodeEntry(entry), entry.shard()), entry);
         }
         assertEquals(HexFormat.of().formatHex(ShardLedgerCodec.encodeEntry(PLANNED)),
-                "4c01" + "0000000673747265616d" + "000000057368617264" + "00000001" + "01" + "01" + "0000000000000001" + "01");
+                "4c01" + "0000000673747265616d" + "000000057368617264" + "00000001" + "01" + "01" + "0000000000000000" + "0000000000000001" + "01");
     }
 
     @Test

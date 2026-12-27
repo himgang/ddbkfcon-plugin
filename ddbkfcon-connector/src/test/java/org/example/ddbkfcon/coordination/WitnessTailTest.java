@@ -16,6 +16,7 @@ package org.example.ddbkfcon.coordination;
 import static org.testng.Assert.*;
 
 import java.time.Duration;
+import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 import org.apache.kafka.clients.consumer.ConsumerRecord;
@@ -31,6 +32,7 @@ import org.testng.annotations.Test;
 public class WitnessTailTest {
     private static final TopicPartition P0 = new TopicPartition("witness", 0);
     private static final TopicPartition P1 = new TopicPartition("witness", 1);
+    private static final Instant SINCE = Instant.ofEpochMilli(1234);
     private static final Duration SHORT = Duration.ofMillis(300);
     private static final Shard A = new Shard("stream", "a");
     private static final Shard B = new Shard("stream", "b");
@@ -51,9 +53,9 @@ public class WitnessTailTest {
         assertEquals(tail.latest(SHORT), Map.of());
         add(P0, 0, A, "2", "1");
         add(P1, 4, B, "1", null);
-        assertEquals(tail.latest(SHORT), Map.of(A, new Mark(0, 0, checkpoint(A, "2")), B, new Mark(1, 4, checkpoint(B, "1"))));
+        assertEquals(tail.latest(SHORT), Map.of(A, new Mark(0, 0, checkpoint(A, "2"), SINCE), B, new Mark(1, 4, checkpoint(B, "1"), SINCE)));
         add(P0, 3, A, "3", "2");
-        assertEquals(tail.latest(SHORT).get(A), new Mark(0, 3, checkpoint(A, "3")));
+        assertEquals(tail.latest(SHORT).get(A), new Mark(0, 3, checkpoint(A, "3"), SINCE));
     }
 
     @Test
@@ -81,7 +83,7 @@ public class WitnessTailTest {
     private void add(TopicPartition partition, long offset, Shard shard, String batch, String predecessor) {
         log.addRecord(new ConsumerRecord<>("witness", partition.partition(), offset, CheckpointWireCodec.encodeKey(shard),
                 CheckpointWireCodec.encodeWitness(new Witness(checkpoint(shard, batch), predecessor == null
-                        ? Initial.INSTANCE : new Linked(checkpoint(shard, predecessor))))));
+                        ? Initial.INSTANCE : new Linked(checkpoint(shard, predecessor)), SINCE))));
         log.updateEndOffsets(Map.of(partition, offset + 1));
     }
 

@@ -7,6 +7,7 @@ import java.io.ByteArrayOutputStream;
 import java.io.PrintStream;
 import java.nio.file.Files;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -54,13 +55,13 @@ public final class ShardLedgerProbe {
         String topic = args[1];
         try (var admin = Admin.create(client)) {
             var binding = new Binding(admin.describeCluster().clusterId().get(), "ddb", "stream", 2, "o", "w", create(admin, topic));
-            var init = new Init("ledger-1", binding);
+            var init = new Init("ledger-1", binding, Instant.now());
             rejects("no init record", () -> ShardLedgerStore.open(client, topic, "ledger-1", binding, WAIT));
             ShardLedgerStore.initialize(client, topic, init, WAIT);
             rejects("used before", () -> ShardLedgerStore.initialize(client, topic, init, WAIT));
 
             var older = ShardLedgerStore.open(client, topic, "ledger-1", binding, WAIT);
-            var planned = plan(init, older.entries(), ONE, 0, null, TrimHorizon.INSTANCE, 1);
+            var planned = plan(init, older.entries(), ONE, 0, null, TrimHorizon.INSTANCE, init.createdAt(), 1);
             older.commit(List.of(planned));
 
             // A newer writer takes over; the older one can no longer write.
@@ -75,7 +76,7 @@ public final class ShardLedgerProbe {
             require(late.entries().equals(Map.of(ONE, started)), "late writer read stale state: " + late.entries());
             rejects("does not move forward", () -> late.commit(List.of(
                     advance(late.entries().get(ONE), mark(ONE, 5)))));
-            var second = plan(init, late.entries(), TWO, 1, null, TrimHorizon.INSTANCE, 1);
+            var second = plan(init, late.entries(), TWO, 1, null, TrimHorizon.INSTANCE, init.createdAt(), 1);
             late.commit(List.of(second));
             rejects("another instance", () -> newer.commit(List.of(advance(started, mark(ONE, 20)))));
 

@@ -77,7 +77,8 @@ public final class WitnessTail implements AutoCloseable {
         // Compaction may have removed what the first witness seen links to.
         require(prior == null || prior.partition() == record.partition() && witness.link() instanceof Linked linked
                 && linked.predecessor().equals(prior.checkpoint()), "witness chain is broken for " + shard.shardId());
-        latest.put(shard, new Mark(record.partition(), record.offset(), witness.checkpoint()));
+        latest.put(shard, new Mark(record.partition(), record.offset(), witness.checkpoint(),
+                witness.unreadSince()));
     }
 
     @Override public void close() {

@@ -15,6 +15,11 @@ package org.example.ddbkfcon.connector;
 
 import static org.testng.Assert.*;
 
+import java.time.Clock;
+import java.time.Duration;
+import java.time.Instant;
+import java.time.ZoneId;
+import java.time.ZoneOffset;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collection;
@@ -29,7 +34,9 @@ import org.example.ddbkfcon.connector.StreamsPageDecoder.ShardDescriptor;
 import org.example.ddbkfcon.coordination.CheckpointReconciler;
 import org.example.ddbkfcon.coordination.CheckpointRecoveryAdapter.NonValue;
 import org.example.ddbkfcon.coordination.CheckpointRecoveryAdapter.Reads;
+import org.example.ddbkfcon.coordination.CheckpointRecoveryAdapter;
 import org.example.ddbkfcon.coordination.CheckpointWireCodec.*;
+import org.example.ddbkfcon.coordination.CheckpointWireCodec;
 import org.example.ddbkfcon.coordination.FixedSlotOwnershipValidator.Deployment;
 import org.example.ddbkfcon.coordination.FixedSlotOwnershipValidator.Slot;
 import org.example.ddbkfcon.coordination.ShardLedger;
@@ -39,7 +46,8 @@ import org.testng.annotations.BeforeMethod;
 import org.testng.annotations.Test;
 
 public class LedgerCoordinatorTest {
-    private static final Init INIT = new Init("ledger", new Binding("cluster", "ddb", "stream", 2, "o", "w", "l"));
+    private static final Init INIT = new Init("ledger", new Binding("cluster", "ddb", "stream", 2, "o", "w", "l"),
+            Instant.parse("2026-01-01T00:00:00Z"));
     private static final Deployment DEPLOYMENT = new Deployment("group", "ddb", "offsets", "stream");
 
     private Map<Shard, Entry> ledger;
@@ -51,6 +59,7 @@ public class LedgerCoordinatorTest {
     private int reconfigurations;
     private int epoch;
     private LedgerCoordinator coordinator;
+    private Instant now;
 
     @BeforeMethod
     public void setUp() {
@@ -61,6 +70,7 @@ public class LedgerCoordinatorTest {
         witnessFailure = null;
         commitFailure = null;
         reconfigurations = 0;
+        now = INIT.createdAt();
         coordinator = open();
     }
 
@@ -78,7 +88,7 @@ public class LedgerCoordinatorTest {
         }, () -> {
             if (listings.poll() instanceof RuntimeException failure) throw failure;
             return new Result("stream", "epoch-" + epoch++, stream, List.of(new PageEvidence(true, true, "ENABLED")));
-        }, () -> reconfigurations++, () -> { });
+        }, () -> reconfigurations++, () -> { }, new TestClock());
     }
 
     @Test
@@ -191,10 +201,76 @@ public class LedgerCoordinatorTest {
         assertTrue(failure.getMessage().contains("lost"), failure.getMessage());
     }
 
+    @Test
+    public void idleParentsLastOpenSightingCoversItsChild() {
+        coordinator.tick();
+        coordinator.tick();
+        now = INIT.createdAt().plus(Duration.ofHours(30));
+        coordinator.tick();
+        var lastOpen = now;
+        now = now.plus(Duration.ofHours(1));
+        stream = List.of(new ShardDescriptor("a", null, true), shard("b", null), shard("c", "a"));
+        witness("a", 3, "1", Kind.SHARD_END);
+        coordinator.tick();
+        assertEquals(entry("c").unreadSince(), lastOpen);
+        // Shard b was planned 31 hours ago and has no recorded progress.
+        assertEquals(entry("b").nothingUnreadBefore(), INIT.createdAt());
+    }
+
+    @Test
+    public void taskStopsBeforeUnreadChangesCanExpire() {
+        coordinator.tick();
+        coordinator.tick();
+        var absent = new Observation(new Reads(NonValue.ABSENT, NonValue.ABSENT), null);
+        now = INIT.createdAt().plus(LedgerSlot.STOP).minusSeconds(1);
+        assertEquals(age(slot(absent)), LedgerSlot.STOP.minusSeconds(1));
+        now = now.plusSeconds(1);
+        assertHalts(slot(absent), "24 hours");
+
+        // Committed progress moves the bound with it.
+        var read = now.minus(Duration.ofHours(2));
+        assertEquals(age(slot(stored(Kind.PROGRESS, read))), Duration.ofHours(2));
+        assertHalts(slot(stored(Kind.PROGRESS, null)), "24 hours");
+        now = read.plus(LedgerSlot.STOP);
+        assertHalts(slot(stored(Kind.PROGRESS, read)), "24 hours");
+        // A finished shard has nothing left to lose.
+        assertEquals(age(slot(stored(Kind.SHARD_END, read))), Duration.ZERO);
+    }
+
+    @Test
+    public void slightlyFutureChangesAreFreshButASlowClockHalts() {
+        coordinator.tick();
+        coordinator.tick();
+        assertEquals(age(slot(stored(Kind.PROGRESS, now.plus(LedgerSlot.MAX_CLOCK_LAG)))), Duration.ZERO);
+        assertHalts(slot(stored(Kind.PROGRESS, now.plus(LedgerSlot.MAX_CLOCK_LAG).plusMillis(1))), "clock");
+    }
+
+    private Duration age(LedgerSlot slot) {
+        return slot.current().shards().get(model("a")).evidence().retention().oldestPotentiallyUnreadAge();
+    }
+
+    private static void assertHalts(LedgerSlot slot, String reason) {
+        var failure = expectThrows(ConnectException.class, slot::current);
+        assertTrue(failure.getMessage().contains(reason), failure.getMessage());
+    }
+
+    private static Observation stored(Kind kind, Instant unreadSince) {
+        var checkpoint = new Checkpoint(1, new Shard("stream", "a"), new Sequence("s"), "b", 1, kind);
+        return new Observation(new Reads(CheckpointRecoveryAdapter.present(CheckpointWireCodec.encodeCheckpoint(checkpoint)),
+                CheckpointRecoveryAdapter.present(CheckpointWireCodec.encodeWitness(
+                        new Witness(checkpoint, Initial.INSTANCE, unreadSince)))), new ShardLedger.WitnessOffset(0, 9));
+    }
+
+    private final class TestClock extends Clock {
+        @Override public Instant instant() { return now; }
+        @Override public ZoneId getZone() { return ZoneOffset.UTC; }
+        @Override public Clock withZone(ZoneId zone) { return this; }
+    }
+
     private LedgerSlot slot(Observation observation) {
         var assigned = LedgerSlot.assigned(config("a", 1), 0, "stream", ledger);
         return new LedgerSlot(LedgerSlot.manifest(config("a", 1), DEPLOYMENT, 0, 2, assigned.keySet()), assigned,
-                timeout -> Map.of(model("a"), observation), () -> null);
+                timeout -> Map.of(model("a"), observation), new TestClock());
     }
 
     private void assertStops(String reason) {

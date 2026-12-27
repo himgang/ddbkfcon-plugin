@@ -18,7 +18,7 @@ Recovery must know things that Connect offsets and witnesses cannot prove about 
 | Which slot owns this shard, and who are its parents? | Task configs are a published copy, not the authority; DynamoDB eventually stops listing old parents |
 | Where must a first read start? | A missing offset gives no baseline |
 
-It does not answer retention. That needs a live age bound and is covered under [Not solved here](#not-solved-here).
+It also carries what the [age bound](#age-bound-on-unread-changes) needs to survive restarts.
 
 ## Why shards cannot be approved by hand
 
@@ -36,7 +36,7 @@ An earlier draft put the first-start approval in a file on every worker. The `in
 
 ### Init record
 
-Written once by the operator command. It holds a random ledger ID, the stream ARN, connector name, slot count, Kafka cluster ID, and the **topic IDs** of the offset, witness and ledger topics. Kafka gives a recreated topic a new ID, and the 3.9.1 admin client exposes it.
+Written once by the operator command. It holds its creation time, a random ledger ID, the stream ARN, connector name, slot count, Kafka cluster ID, and the **topic IDs** of the offset, witness and ledger topics. Kafka gives a recreated topic a new ID, and the 3.9.1 admin client exposes it.
 
 The operator copies the ledger ID into the connector config. A missing record, or any mismatch, halts startup. Starting over means new topics and a new `init`, never a reset.
 
@@ -63,7 +63,7 @@ One partition, compacted, written only by the connector instance through a fence
 PLANNED ──► STARTED ──► FINISHED
 ```
 
-- **PLANNED:** slot, parent, start and generation. The start is `TRIM_HORIZON`, meaning everything DynamoDB still retains when the shard is first read, or an exact sequence. `LATEST` is not offered: it can skip records. Written before any task may read the shard.
+- **PLANNED:** slot, parent, start, generation and unread-since time. The start is `TRIM_HORIZON`, meaning everything DynamoDB still retains when the shard is first read, or an exact sequence. `LATEST` is not offered: it can skip records. Written before any task may read the shard.
 - **STARTED:** written once the connector sees the shard's first committed witness.
 - **FINISHED:** written once it sees the matching `SHARD_END`. A child may be planned only when its parent is FINISHED. DynamoDB reports at most one parent per shard.
 
@@ -85,6 +85,31 @@ STARTED and FINISHED records also carry a **high-water mark**: the partition and
 
 The ledger supplies the anchor; `CheckpointReconciler` still applies the ownership, visibility, lineage and retention checks. Tasks only read the ledger. They must use the same hidden-transaction check as `StoredCheckpointReader`.
 
+### Age bound on unread changes
+
+DynamoDB may delete a change 24 hours after it was made, and need not report that it did. So each task computes how old the oldest unread change *could* be and halts at 23 hours, before it reads. It checks again after the read, in case the process was suspended in between. It logs a warning at 12 hours.
+
+The bound comes from a time before which nothing is unread:
+
+| Situation | Unread since |
+|---|---|
+| Shard without a parent, nothing read yet | The `init` record's creation time |
+| Child shard, nothing read yet | The later of its parent's last value and the last listing that showed the parent open |
+| After a committed batch | The creation time of the newest change in it, stored in the witness (v2) in the same transaction |
+| Finished shard | Not checked; nothing is left to read |
+
+**The promise starts at `init`.** Changes made after it are delivered or the connector halts. Older changes are read if DynamoDB still has them. Covering them too would halt every first start, because the oldest retained change is always about 24 hours old. The connector must therefore first run within 23 hours of `init`.
+
+The listing rule keeps an idle table healthy: its shards keep closing without any change to move the bound. An open idle shard moves it only when it closes, which AWS says takes about four hours. A shard that stayed open and idle for 23 hours would halt for no reason.
+
+The bound assumes that:
+
+- changes in a shard are listed in the order they were made, and a child's changes come after its parent closed;
+- worker, operator and DynamoDB clocks agree to well within the one-hour margin. A task halts if a change appears more than five minutes in its future, but a fast clock or an idle table hides the difference. Run NTP;
+- a listing is not more than minutes out of date.
+
+**A halt here is final for that ledger,** because the bound only gets older. Recovering means a backfill or accepting the loss, then new topics and a new `init`.
+
 ## Known gaps in this design
 
 - **First-batch window.** If both stores are lost after a shard's first commit but before STARTED is written, the shard replays from its planned start. That duplicates records but does not lose any still retained by DynamoDB.
@@ -94,11 +119,12 @@ The ledger supplies the anchor; `CheckpointReconciler` still applies the ownersh
 - **Growth.** `FixedSlotOwnershipValidator` currently requires every past shard to stay in the manifest forever. A pruning rule is needed: for example, drop a FINISHED shard once all its children are FINISHED and DynamoDB no longer lists it.
 - **Trust.** Anyone who can write to the ledger topic can forge state. ACLs must limit it to the connector and the `init` command.
 - **Unknown parents.** On the first discovery, a parent DynamoDB no longer lists is accepted as expired, because `TRIM_HORIZON` never promised its records. Later, the same thing means a shard was missed and the connector must halt. A parent counts as gone only when two complete listings show the child and lack the parent. That guards against one stale listing; it is not proof.
-- **Late first read.** A planned shard that waits too long can lose its oldest records before it is read, and `TRIM_HORIZON` then starts at the next one without an error. Only the retention bound can catch this.
+- **Late first read.** A planned shard that waits too long can lose its oldest records before it is read, and `TRIM_HORIZON` then starts at the next one without an error. The [age bound](#age-bound-on-unread-changes) halts first.
 
 ## Not solved here
 
-- **Retention:** a conservative bound on the oldest unread record, with a halt before 24 hours. See [retention continuity](retention-continuity.md).
+- **Retention on real AWS:** the age bound's assumptions are untested against DynamoDB. See [retention continuity](retention-continuity.md).
+- **Alerting:** a halt is a failed task or connector. Someone must watch for it, and for the 12-hour warning.
 - **Changes before the first read:** `TRIM_HORIZON` covers only what DynamoDB still retains. Older table contents need a separate backfill.
 - **Stale task writers** within one slot, beyond Connect's own fencing.
 
@@ -109,7 +135,8 @@ The ledger supplies the anchor; `CheckpointReconciler` still applies the ownersh
 3. **Done:** the `init` command and startup checks, tested on a real broker including a recreated witness topic. Replication and ACLs are not checked.
 4. **Done:** `TRIM_HORIZON` starts, including shards that never held a record, and `ShardDiscovery`, which lists shards and plans new ones after their parents.
 5. **Done, test plugin only:** `LedgerCoordinator` records witnesses in the ledger, discovers shards, commits plans, then publishes task configs. It stops when fenced or when history was missed. `LedgerSlot` checks a task's assignment against the ledger and applies the recovery rules. The [live rollover fixture](../tests/connect-eos/live-reader.md#shard-rollover) covers crashes and a takeover. Still open: adding the ledger settings to the sealed profile.
-6. Retention bound, then review before any AWS test.
+6. **Done, test plugin only:** the age bound, including a live check that tasks refuse to read after a day offline.
+7. Review before any AWS test.
 
 ## Open question
 

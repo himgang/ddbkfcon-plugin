@@ -6,9 +6,9 @@ import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
 import java.time.Clock;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Comparator;
-import java.util.EnumSet;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -34,8 +34,8 @@ import software.amazon.awssdk.services.dynamodb.streams.DynamoDbStreamsClient;
 
 /** Test-only plugin joining the ledger coordinator, shard discovery and SDK reader in a live worker.
  *
- * <p>Real: the ledger and its init record, topic identities, stored offsets, witnesses, task publication and
- * fencing. Synthetic: the stream, the sealed worker profile and the retention evidence. */
+ * <p>Real: the ledger and its init record, topic identities, stored offsets, witnesses, task publication,
+ * fencing and the age bound on unread changes. Synthetic: the stream and the sealed worker profile. */
 public final class LedgerRolloverFixture extends SourceConnector {
     private static final String NAME = "ledger-rollover";
     private static final String STREAM =
@@ -46,6 +46,8 @@ public final class LedgerRolloverFixture extends SourceConnector {
     private static final LedgerDeployment.Settings SETTINGS = new LedgerDeployment.Settings(
             NAME, STREAM, 2, NAME + "-offsets", WITNESS, LEDGER);
     private static final Duration TIMEOUT = Duration.ofSeconds(30);
+    private static final Instant CREATED = System.getenv("DDBKFCON_LIVE_CREATED") == null ? null
+            : Instant.ofEpochMilli(Long.parseLong(System.getenv("DDBKFCON_LIVE_CREATED")));
     private static final int RECORDS = 3;
     private static final int PAGE = 2;
     /** Child to parent. The children of a root appear, and the root closes, when its gate file exists. */
@@ -156,14 +158,11 @@ public final class LedgerRolloverFixture extends SourceConnector {
                     LedgerDeployment.read(client(), SETTINGS, properties.get("ledger.id"), TIMEOUT));
             var manifest = LedgerSlot.manifest(config, DEPLOYMENT, slot, 2, assigned.keySet());
             stored = StoredCheckpointReader.open(client(), WITNESS, assigned.keySet(), context.offsetStorageReader());
-            var evidence = new LedgerSlot(manifest, assigned, stored::observe, () -> {
-                var now = Clock.systemUTC().instant();
-                return new RetentionAdmissionGate.VerifiedEvidence(STREAM, now, now.plusSeconds(60), Duration.ofMinutes(1),
-                        new RetentionAdmissionGate.StopEnvelope(Duration.ofHours(24), Duration.ofHours(20),
-                                Duration.ofHours(4)), EnumSet.allOf(RetentionAdmissionGate.VerifiedCheck.class));
-            });
+            // The worker's clock appears to have moved on while it was stopped.
+            var clock = Files.exists(file("day-later")) ? Clock.offset(Clock.systemUTC(), Duration.ofHours(24)) : Clock.systemUTC();
+            var evidence = new LedgerSlot(manifest, assigned, stored::observe, clock);
             delegate = new DdbSourceTask(SyntheticFixedSlotRuntime.withSdk(slot, () -> evidence(manifest), evidence,
-                    Clock.systemUTC(), new SdkFixedSlotReader(new InMemoryStreams(UUID.randomUUID().toString()), TOPIC, WITNESS)));
+                    clock, new SdkFixedSlotReader(new InMemoryStreams(UUID.randomUUID().toString()), TOPIC, WITNESS)));
             delegate.start(config);
         }
 
@@ -238,7 +237,7 @@ public final class LedgerRolloverFixture extends SourceConnector {
         private static Record record(String shard, int index) {
             var id = Map.of("id", AttributeValue.fromS(shard + "/" + index));
             return Record.builder().eventID(shard + "/" + index).eventName(OperationType.INSERT).dynamodb(
-                    StreamRecord.builder().sequenceNumber(sequence(shard, index)).keys(id).newImage(id).build()).build();
+                    StreamRecord.builder().sequenceNumber(sequence(shard, index)).approximateCreationDateTime(CREATED).keys(id).newImage(id).build()).build();
         }
 
         @Override public String serviceName() { return "DynamoDbStreams"; }

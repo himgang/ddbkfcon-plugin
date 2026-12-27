@@ -24,6 +24,8 @@ CONNECTOR = 'org.example.ddbkfcon.connector.LiveReaderFixture'
 CONFIG = {'name': NAME, 'connector.class': CONNECTOR, 'tasks.max': '2', 'transforms': '',
           'errors.tolerance': 'none', 'exactly.once.support': 'required', 'transaction.boundary': 'poll',
           'stream.incarnation': STREAM, 'topic': TOPIC, 'witness.topic': WITNESS}
+# The fixture's synthetic retention bound. Its records have no creation time, so witnesses repeat the bound.
+SINCE = int(time.time() * 1000)
 # Last handled record index and kind of each batch, for five records in pages of two.
 BATCHES = ((2, 'progress'), (4, 'progress'), (5, 'end'))
 
@@ -49,7 +51,8 @@ def expectations(slot, batches):
         position = sequence(slot, index)
         checkpoint = (b'C\x01' + key + bytes((1 if kind == 'progress' else 2, 1)) + text(position)
                       + text(f'{kind}-{position}') + struct.pack('>q', 1))
-        witnesses.append(b'W\x01' + checkpoint + (b'\x01' if previous is None else b'\x02' + previous))
+        witnesses.append(b'W\x02' + checkpoint + (b'\x01' if previous is None else b'\x02' + previous)
+                         + struct.pack('>q', SINCE))
         offsets.append({'checkpoint': url(checkpoint)})
         previous = checkpoint
     return key, witnesses, offsets
@@ -138,7 +141,7 @@ def exercise(root, kafka, work, broker, cluster, spawn, run, exited, broker_proc
     data_gate, commit_gate, events = work / 'data-gate', work / 'commit-gate', work / 'events'
     env = {k: v for k, v in worker_environment(os.environ).items() if not k.startswith('DDBKFCON_')}
     env |= {'DDBKFCON_LIVE_BOOTSTRAP': bootstrap, 'DDBKFCON_LIVE_DATA_GATE': str(data_gate),
-            'DDBKFCON_LIVE_EVENTS': str(events)}
+            'DDBKFCON_LIVE_EVENTS': str(events), 'DDBKFCON_LIVE_SINCE': str(SINCE)}
     if precommit:
         env['DDBKFCON_LIVE_COMMIT_GATE'] = str(commit_gate)
     with socket.socket() as s:

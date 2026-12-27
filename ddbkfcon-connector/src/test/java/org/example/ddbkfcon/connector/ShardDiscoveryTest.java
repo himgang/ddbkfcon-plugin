@@ -15,6 +15,7 @@ package org.example.ddbkfcon.connector;
 
 import static org.testng.Assert.*;
 
+import java.time.Instant;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -43,7 +44,8 @@ import software.amazon.awssdk.services.dynamodb.model.ThrottlingException;
 import software.amazon.awssdk.services.dynamodb.streams.DynamoDbStreamsClient;
 
 public class ShardDiscoveryTest {
-    private static final Init INIT = new Init("ledger", new Binding("cluster", "ddb", "stream", 2, "o", "w", "l"));
+    private static final Init INIT = new Init("ledger", new Binding("cluster", "ddb", "stream", 2, "o", "w", "l"),
+            Instant.parse("2026-01-01T00:00:00Z"));
     private int epoch;
 
     @Test
@@ -69,7 +71,7 @@ public class ShardDiscoveryTest {
         assertEquals(plan(Map.of(), List.of(), stale).waiting(), Set.of("child"));
         assertEquals(plan(Map.of(), List.of(), stale).ready(), List.of());
         var listing = listing(full);
-        assertThrows(IllegalArgumentException.class, () -> ShardDiscovery.plan(INIT, Map.of(), listing, listing, 4));
+        assertThrows(IllegalArgumentException.class, () -> ShardDiscovery.plan(INIT, Map.of(), listing, listing, Map.of(), 4));
     }
 
     @Test
@@ -84,6 +86,24 @@ public class ShardDiscoveryTest {
         var ready = plan(ledger, later, later).ready();
         assertEquals(ids(ready), List.of("c"));
         assertEquals(ready.getFirst().parentShardId(), "a");
+    }
+
+    @Test
+    public void childIsCoveredFromItsParentsLastChangeOrLastOpenSighting() {
+        var ledger = new HashMap<Shard, Entry>();
+        var listing = List.of(shard("a", null), shard("c", "a"));
+        put(ledger, plan(Map.of(), listing, listing).ready());
+        var created = INIT.createdAt();
+        assertEquals(ledger.get(new Shard("stream", "a")).nothingUnreadBefore(), created);
+        var end = new Checkpoint(1, new Shard("stream", "a"), EmptyPrefix.INSTANCE, "end-empty", 4, Kind.SHARD_END);
+        ledger.computeIfPresent(end.shard(), (shard, entry) ->
+                ShardLedger.advance(entry, new Mark(0, 1, end, created.plusSeconds(60))));
+        for (var expected : Map.of(30, 60, 90, 90).entrySet()) {
+            var child = ShardDiscovery.plan(INIT, ledger, listing(listing), listing(listing),
+                    Map.of("a", created.plusSeconds(expected.getKey())), 5).ready().getFirst();
+            assertEquals(child.unreadSince(), created.plusSeconds(expected.getValue()));
+        }
+        assertEquals(plan(ledger, listing, listing).ready().getFirst().unreadSince(), created.plusSeconds(60));
     }
 
     @Test
@@ -115,8 +135,8 @@ public class ShardDiscoveryTest {
         var omitted = new Result("stream", "x", List.of(), List.of(new PageEvidence(true, false, "ENABLED")));
         var unverified = new Result("stream", "x", List.of(), List.of(new PageEvidence(false, true, "ENABLED")));
         for (var bad : List.of(foreign, omitted, unverified)) {
-            assertThrows(IllegalArgumentException.class, () -> ShardDiscovery.plan(INIT, Map.of(), good, bad, 4));
-            assertThrows(IllegalArgumentException.class, () -> ShardDiscovery.plan(INIT, Map.of(), bad, good, 4));
+            assertThrows(IllegalArgumentException.class, () -> ShardDiscovery.plan(INIT, Map.of(), good, bad, Map.of(), 4));
+            assertThrows(IllegalArgumentException.class, () -> ShardDiscovery.plan(INIT, Map.of(), bad, good, Map.of(), 4));
         }
     }
 
@@ -199,7 +219,7 @@ public class ShardDiscoveryTest {
     }
 
     private ShardDiscovery.Plan plan(Map<Shard, Entry> ledger, List<ShardDescriptor> earlier, List<ShardDescriptor> latest) {
-        return ShardDiscovery.plan(INIT, ledger, listing(earlier), listing(latest), 4);
+        return ShardDiscovery.plan(INIT, ledger, listing(earlier), listing(latest), Map.of(), 4);
     }
 
     private Result listing(List<ShardDescriptor> shards) {

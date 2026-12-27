@@ -46,7 +46,7 @@ def chains(rows):
     for key, value in rows:
         size = struct.unpack('>I', key[:4])[0]
         shard = key[size + 8:].decode()
-        if key != text(STREAM) + text(shard) or not value.startswith(b'W\x01C\x01' + key):
+        if key != text(STREAM) + text(shard) or not value.startswith(b'W\x02C\x01' + key):
             raise AssertionError(f'Unexpected witness: {key!r}, {value!r}')
         at = 4 + len(key)
         kind, position = value[at], at + 2
@@ -55,11 +55,14 @@ def chains(rows):
         end = position + 8
         generation = struct.unpack('>q', value[position:end])[0]
         chain = result.setdefault(shard, [])
-        if value[end:] != (b'\x02' + chain[-1][0] if chain else b'\x01'):
+        since = struct.unpack('>q', value[-8:])[0]
+        if value[end:-8] != (b'\x02' + chain[-1][0] if chain else b'\x01'):
             raise AssertionError(f'Broken witness chain for {shard}')
         if chain and (chain[-1][1] != 1 or generation < chain[-1][2]):
             raise AssertionError(f'Witness after SHARD_END or an older generation for {shard}')
-        chain.append((value[2:end], kind, generation))
+        if chain and since < chain[-1][3]:
+            raise AssertionError(f'The unread-since time moved back for {shard}')
+        chain.append((value[2:end], kind, generation, since))
     return result
 
 
@@ -76,7 +79,6 @@ def exercise(root, kafka, work, broker, cluster, spawn, run, exited, broker_proc
     gates = work / 'gates'
     gates.mkdir()
     env = {k: v for k, v in worker_environment(os.environ).items() if not k.startswith('DDBKFCON_')}
-    env |= {'DDBKFCON_LIVE_BOOTSTRAP': bootstrap, 'DDBKFCON_LIVE_DIR': str(gates)}
     with socket.socket() as s:
         s.bind(('127.0.0.1', 0))
         port = s.getsockname()[1]
@@ -113,6 +115,9 @@ topic.creation.enable=false
     ledger_id = next(line.removeprefix('ledger.id=') for line in java(
         'coordination.LedgerInit', str(properties), str(connector), '--confirm-first-start')
         if line.startswith('ledger.id='))
+
+    created = int(time.time() * 1000)
+    env |= {'DDBKFCON_LIVE_BOOTSTRAP': bootstrap, 'DDBKFCON_LIVE_DIR': str(gates), 'DDBKFCON_LIVE_CREATED': str(created)}
 
     def ledger(action='read'):
         rows = [line.split()[1:] for line in java('connector.LedgerRolloverFixture$Tool', bootstrap, ledger_id, action)
@@ -181,7 +186,7 @@ topic.creation.enable=false
             raise AssertionError(f'Unexpected ledger {label}: {actual!r}')
 
     def finished(shard):
-        return chains(read(WITNESS)).get(shard, [(None, 0, 0)])[-1][1] == 2
+        return chains(read(WITNESS)).get(shard, [(None, 0)])[-1][1] == 2
 
     def kill():
         os.killpg(worker.pid, signal.SIGKILL)
@@ -265,5 +270,20 @@ topic.creation.enable=false
     if any(line.split()[2] != 'TRIM_HORIZON' for line in events()
            if line.startswith(tuple(PARENTS)) and line.split()[3] == '1'):
         raise AssertionError('A child did not start at the trim horizon')
+    if any(chain[-1][3] != created for chain in history.values()):
+        raise AssertionError(f'Witnesses do not carry the newest change time: {history!r}')
+
+    # The worker comes back a day later. Unread changes may be gone, so no task may read, even if DynamoDB would answer.
+    kill()
+    (gates / 'day-later').touch()
+    before = events()
+    worker = start_worker()
+    status = wait(lambda: (s := request(base + '/status')) and len(s['tasks']) == 2
+                  and all(task['state'] == 'FAILED' for task in s['tasks']) and s, 'tasks that refuse to read')
+    if any('DynamoDB can delete them after 24 hours' not in task['trace'] for task in status['tasks']):
+        raise AssertionError(f'Unexpected task failure: {status!r}')
+    if events() != before or counts() != final:
+        raise AssertionError('A task read the stream after its unread changes could have expired')
+    print('EXPIRED: after a day offline, both tasks refused to read', flush=True)
     print('PASS: shard rollover through the ledger survived crashes before recording and before publishing, and a '
-          'ledger takeover; every record once, children after parents', flush=True)
+          'ledger takeover; every record once, children after parents; a day offline halts', flush=True)

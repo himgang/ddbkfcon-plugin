@@ -13,9 +13,12 @@
  */
 package org.example.ddbkfcon.connector;
 
+import java.time.Clock;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.function.Supplier;
@@ -61,6 +64,8 @@ final class LedgerCoordinator implements AutoCloseable {
     private final Supplier<StreamDiscoveryAccumulator.Result> listing;
     private final Runnable shardsAdded;
     private final Runnable release;
+    private final Clock clock;
+    private final Map<String, Instant> seenOpen = new HashMap<>();
     private StreamDiscoveryAccumulator.Result previous;
     private int witnessFailures;
     private int listingFailures;
@@ -83,7 +88,7 @@ final class LedgerCoordinator implements AutoCloseable {
                     context::requestTaskReconfiguration, () -> {
                         tail.close();
                         opened.close();
-                    });
+                    }, Clock.systemUTC());
             coordinator.recordProgress();
             return coordinator;
         } catch (RuntimeException failure) {
@@ -94,12 +99,14 @@ final class LedgerCoordinator implements AutoCloseable {
     }
 
     LedgerCoordinator(Ledger ledger, Supplier<Map<Shard, Mark>> witnesses,
-                      Supplier<StreamDiscoveryAccumulator.Result> listing, Runnable shardsAdded, Runnable release) {
+                      Supplier<StreamDiscoveryAccumulator.Result> listing, Runnable shardsAdded, Runnable release,
+                      Clock clock) {
         this.ledger = ledger;
         this.witnesses = witnesses;
         this.listing = listing;
         this.shardsAdded = shardsAdded;
         this.release = release;
+        this.clock = clock;
         published = ledger.entries();
     }
 
@@ -156,6 +163,8 @@ final class LedgerCoordinator implements AutoCloseable {
 
     private void discover() {
         final StreamDiscoveryAccumulator.Result latest;
+        // Taken before the request: a shard listed as open was still open at this time.
+        var asked = clock.instant();
         try {
             latest = listing.get();
             listingFailures = 0;
@@ -163,11 +172,14 @@ final class LedgerCoordinator implements AutoCloseable {
             listingFailures = retry(listingFailures, unavailable);
             return;
         }
+        for (var shard : latest.shards()) if (!shard.closed()) seenOpen.put(shard.shardId(), asked);
+        seenOpen.keySet().retainAll(latest.shards().stream().map(StreamsPageDecoder.ShardDescriptor::shardId).toList());
         var earlier = previous;
         previous = latest;
         if (earlier == null) return;
         var entries = ledger.entries();
-        var plan = ShardDiscovery.plan(ledger.init(), entries, earlier, latest, generation(entries) + 1);
+        var plan = ShardDiscovery.plan(ledger.init(), entries, earlier, latest, seenOpen,
+                generation(entries) + 1);
         if (!plan.missed().isEmpty()) {
             throw new ConnectException("Shards were missed: their parents expired before they were read: " + plan.missed());
         }

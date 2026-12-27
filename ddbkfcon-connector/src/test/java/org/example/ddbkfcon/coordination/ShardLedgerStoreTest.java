@@ -18,6 +18,7 @@ import static org.example.ddbkfcon.coordination.ShardLedger.plan;
 import static org.testng.Assert.*;
 
 import java.time.Duration;
+import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 import org.apache.kafka.clients.consumer.ConsumerRecord;
@@ -41,8 +42,9 @@ public class ShardLedgerStoreTest {
     private static final Shard SHARD = new Shard("stream", "shard");
     private static final Shard CHILD = new Shard("stream", "child");
     private static final Binding BINDING = new Binding("cluster", "ddb", "stream", 2, "o", "w", "l");
-    private static final Init INIT = new Init("ledger-1", BINDING);
-    private static final Entry PLANNED = plan(INIT, Map.of(), SHARD, 1, null, TrimHorizon.INSTANCE, 1);
+    private static final Instant T0 = Instant.EPOCH;
+    private static final Init INIT = new Init("ledger-1", BINDING, T0);
+    private static final Entry PLANNED = plan(INIT, Map.of(), SHARD, 1, null, TrimHorizon.INSTANCE, T0, 1);
     private static final Entry STARTED = advance(PLANNED, mark(5, "1", Kind.PROGRESS));
     private static final Entry FINISHED = advance(STARTED, mark(9, "2", Kind.SHARD_END));
 
@@ -135,7 +137,7 @@ public class ShardLedgerStoreTest {
         assertRejected("no key", this::open);
         setUp();
         append(INIT);
-        append(new Entry(SHARD, 2, null, TrimHorizon.INSTANCE, 1, Status.PLANNED, null));
+        append(new Entry(SHARD, 2, null, TrimHorizon.INSTANCE, T0, 1, Status.PLANNED, null));
         assertRejected("outside this deployment", this::open);
         setUp();
         committed.updateBeginningOffsets(Map.of(P0, 1L));
@@ -150,7 +152,7 @@ public class ShardLedgerStoreTest {
         var store = open();
         store.commit(List.of(PLANNED));
         store.commit(List.of(FINISHED));
-        var child = plan(INIT, store.entries(), CHILD, 0, "shard", TrimHorizon.INSTANCE, 1);
+        var child = plan(INIT, store.entries(), CHILD, 0, "shard", TrimHorizon.INSTANCE, T0, 1);
         store.commit(List.of(child));
         assertEquals(store.entries(), Map.of(SHARD, FINISHED, CHILD, child));
         assertEquals(producer.history().size(), 3);
@@ -164,9 +166,9 @@ public class ShardLedgerStoreTest {
         var store = open();
         assertRejected("invalid ledger change", () -> store.commit(List.of(PLANNED)));
         assertRejected("not finished", () -> store.commit(List.of(
-                new Entry(CHILD, 0, "shard", TrimHorizon.INSTANCE, 1, Status.PLANNED, null))));
+                new Entry(CHILD, 0, "shard", TrimHorizon.INSTANCE, T0, 1, Status.PLANNED, null))));
         assertRejected("changed twice", () -> store.commit(List.of(FINISHED, FINISHED)));
-        var moved = new Entry(SHARD, 0, null, TrimHorizon.INSTANCE, 1, Status.FINISHED, FINISHED.mark());
+        var moved = new Entry(SHARD, 0, null, TrimHorizon.INSTANCE, T0, 1, Status.FINISHED, FINISHED.mark());
         assertRejected("invalid ledger change", () -> store.commit(List.of(moved)));
         assertTrue(producer.history().isEmpty());
         store.commit(List.of(FINISHED));
