@@ -52,7 +52,7 @@ The plugin that joins these parts now exists as a [separate supervised build](su
 
 **Needs explicit approval. Nothing here has been run.**
 
-**Resources:** one new table with no real data, provisioned within DynamoDB's free tier ([setup and cost](aws-test-setup.md)), its stream with new and old images, and two IAM users. The connector's user allows only `DescribeStream`, `GetShardIterator` and `GetRecords` on that stream. A separate writer user can write only to that table. Everything is deleted afterwards. Kafka and Connect run on this machine.
+**Resources:** one new table with no real data, provisioned within DynamoDB's free tier ([setup and cost](aws-test-setup.md)), its stream with new and old images, and two IAM roles. The connector's role allows only `DescribeStream`, `GetShardIterator` and `GetRecords` on that stream. A separate writer role can write only to that table. Everything is deleted afterwards. Kafka and Connect run on this machine.
 
 | Step | Time | Pass condition |
 |---|---|---|

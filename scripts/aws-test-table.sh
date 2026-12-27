@@ -1,18 +1,19 @@
 #!/usr/bin/env bash
-# Creates, reports on and deletes the disposable AWS test table and its two users, within DynamoDB's free tier.
+# Creates, reports on and deletes the disposable AWS test table and its two roles, within DynamoDB's free tier.
 # The owner runs this with their own AWS login, for example in AWS CloudShell. See docs/aws-test-setup.md.
 set -euo pipefail
 export AWS_PAGER=
-umask 077
 WCU=20 RCU=1 FREE_UNITS=25 FREE_READS=2500000
 TAG=ddbkfcon-disposable-test
 
 fail() { echo "$*" >&2; exit 1; }
-[[ $# == 3 && $1 =~ ^(create|status|delete)$ ]] || fail 'Usage: aws-test-table.sh create|status|delete <region> <table>'
+[[ $# == 4 && $1 == create || $# == 3 && $1 =~ ^(status|delete)$ ]] ||
+  fail 'Usage: aws-test-table.sh create <region> <table> <ARN of the test machine'"'"'s user or role>
+       aws-test-table.sh status|delete <region> <table>'
 action=$1 region=$2 table=$3
 [[ $region =~ ^[a-z]+(-[a-z]+)+-[0-9]$ ]] || fail "Not a region: $region"
 [[ $table =~ ^ddbkfcon-test-[a-z0-9-]{1,30}$ ]] || fail 'The table name must be ddbkfcon-test- and then a-z, 0-9 or -'
-reader=$table-reader writer=$table-writer keys=$table.credentials
+reader=$table-reader writer=$table-writer config=$table.config machine=${4:-}
 
 aws() { command aws --region "$region" --output text "$@"; }
 # Prints nothing if the resource does not exist. Any other failure, such as a missing permission, stops the script,
@@ -33,13 +34,16 @@ echo "Account $account, region $region, table $table"
 arn=$(find dynamodb describe-table --table-name "$table" --query Table.TableArn)
 
 create() {
-  local user exists
+  local role exists
   [[ -z $arn ]] || fail 'The table already exists.'
-  for user in "$reader" "$writer"; do
-    exists=$(find iam get-user --user-name "$user" --query User.UserName)
-    [[ -z $exists ]] || fail "The user $user already exists."
+  # Naming the account itself would let every identity in it use the roles.
+  [[ $machine =~ ^arn:aws:iam::$account:(user|role)/[A-Za-z0-9+=,.@_/-]+$ ]] ||
+    fail "The test machine's identity must be a user or role ARN of account $account"
+  for role in "$reader" "$writer"; do
+    exists=$(find iam get-role --role-name "$role" --query Role.RoleName)
+    [[ -z $exists ]] || fail "The role $role already exists."
   done
-  [[ ! -e $keys ]] || fail "$keys already exists."
+  [[ ! -e $config ]] || fail "$config already exists."
   # The free units are shared by every provisioned table and index in the region.
   local used_w=0 used_r=0 name w r names
   names=$(aws dynamodb list-tables --query 'TableNames[]')
@@ -56,7 +60,8 @@ create() {
   echo "Already provisioned here: $used_w write and $used_r read units. This adds $WCU and $RCU; $FREE_UNITS of each are free."
   ((used_w + WCU <= FREE_UNITS && used_r + RCU <= FREE_UNITS)) || fail 'That would exceed the free tier. Nothing was changed.'
   echo 'The free tier is shared by all accounts under one payer. Other accounts are not checked.'
-  confirm 'create it, with two users that can reach only this table'
+  echo "Only $machine will be able to use the two roles."
+  confirm 'create it, with two roles that can reach only this table'
 
   trap 'echo "Creation stopped partway. Run the delete command to remove what exists." >&2' ERR
   aws dynamodb create-table --table-name "$table" --table-class STANDARD \
@@ -68,21 +73,31 @@ create() {
   local stream
   arn=$(aws dynamodb describe-table --table-name "$table" --query Table.TableArn)
   stream=$(aws dynamodb describe-table --table-name "$table" --query Table.LatestStreamArn)
-  add_user "$reader" reader "$arn/stream/*" '"dynamodb:DescribeStream","dynamodb:GetShardIterator","dynamodb:GetRecords"'
-  add_user "$writer" writer "$arn" '"dynamodb:PutItem","dynamodb:DeleteItem"'
+  add_role "$reader" reader "$arn/stream/*" '"dynamodb:DescribeStream","dynamodb:GetShardIterator","dynamodb:GetRecords"'
+  add_role "$writer" writer "$arn" '"dynamodb:PutItem","dynamodb:DeleteItem"'
   trap - ERR
   echo "Created. Stream ARN: $stream"
-  echo "The two access keys are in $PWD/$keys. Do not paste them into a chat."
+  echo "The profiles for the test machine are in $PWD/$config. They hold no secret."
 }
 
-add_user() {
-  local id secret
-  aws iam create-user --user-name "$1" --tags "Key=purpose,Value=$TAG" >/dev/null
-  aws iam put-user-policy --user-name "$1" --policy-name test-table-only --policy-document \
+add_role() {
+  aws iam create-role --role-name "$1" --tags "Key=purpose,Value=$TAG" --assume-role-policy-document \
+    "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Principal\":{\"AWS\":\"$machine\"},\"Action\":\"sts:AssumeRole\"}]}" >/dev/null
+  aws iam put-role-policy --role-name "$1" --policy-name test-table-only --policy-document \
     "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Action\":[$4],\"Resource\":\"$3\"}]}"
-  read -r id secret < <(aws iam create-access-key --user-name "$1" --query 'AccessKey.[AccessKeyId,SecretAccessKey]')
-  [[ -n $secret ]]
-  printf '[%s]\naws_access_key_id = %s\naws_secret_access_key = %s\n' "$2" "$id" "$secret" >> "$keys"
+  # The plugin has no STS client, so the AWS CLI assumes the role and hands over its temporary credentials. They are
+  # renewed every hour. A renewal that fails would fail the connector's task, so it is tried for a while.
+  cat >> "$config" <<PROFILES
+[profile $2-role]
+role_arn = arn:aws:iam::$account:role/$1
+source_profile = machine
+region = $region
+
+[profile $2]
+region = $region
+credential_process = sh -c 'for i in 1 2 3 4 5; do aws configure export-credentials --profile $2-role --format process && exit 0; sleep 3; done; exit 1'
+
+PROFILES
 }
 
 status() {
@@ -109,39 +124,35 @@ status() {
 
 delete() {
   # Only what this script created: the names and the tag must both match.
-  local user found=() key exists tag
+  local role found=() exists tag
   if [[ -n $arn ]]; then
     tag=$(aws dynamodb list-tags-of-resource --resource-arn "$arn" --query "Tags[?Key=='purpose'].Value")
     [[ $tag == "$TAG" ]] ||
       fail 'This script did not create that table. Nothing was changed.'
   fi
-  for user in "$reader" "$writer"; do
-    exists=$(find iam get-user --user-name "$user" --query User.UserName)
+  for role in "$reader" "$writer"; do
+    exists=$(find iam get-role --role-name "$role" --query Role.RoleName)
     [[ -n $exists ]] || continue
-    tag=$(aws iam list-user-tags --user-name "$user" --query "Tags[?Key=='purpose'].Value")
+    tag=$(aws iam list-role-tags --role-name "$role" --query "Tags[?Key=='purpose'].Value")
     [[ $tag == "$TAG" ]] ||
-      fail "This script did not create the user $user. Nothing was changed."
-    found+=("$user")
+      fail "This script did not create the role $role. Nothing was changed."
+    found+=("$role")
   done
   [[ -n $arn || ${#found[@]} -gt 0 ]] || { echo 'Nothing to delete.'; return; }
-  echo "To delete: ${arn:-no table}; users: ${found[*]:-none}"
+  echo "To delete: ${arn:-no table}; roles: ${found[*]:-none}"
   confirm 'delete these for good'
-  for user in "${found[@]}"; do
-    exists=$(aws iam list-access-keys --user-name "$user" --query 'AccessKeyMetadata[].AccessKeyId')
-    for key in $exists; do
-      [[ $key == None ]] || aws iam delete-access-key --user-name "$user" --access-key-id "$key"
-    done
-    exists=$(find iam get-user-policy --user-name "$user" --policy-name test-table-only --query PolicyName)
+  for role in "${found[@]}"; do
+    exists=$(find iam get-role-policy --role-name "$role" --policy-name test-table-only --query PolicyName)
     if [[ -n $exists ]]; then
-      aws iam delete-user-policy --user-name "$user" --policy-name test-table-only
+      aws iam delete-role-policy --role-name "$role" --policy-name test-table-only
     fi
-    aws iam delete-user --user-name "$user"
+    aws iam delete-role --role-name "$role"
   done
   if [[ -n $arn ]]; then
     aws dynamodb delete-table --table-name "$table" >/dev/null
     aws dynamodb wait table-not-exists --table-name "$table"
   fi
-  echo "Deleted. The access keys no longer work; remove any copy of $keys."
+  echo "Deleted. Remove the profiles in $config from the test machine."
 }
 
 "$action"

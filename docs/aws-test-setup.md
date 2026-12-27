@@ -22,30 +22,35 @@ The stream reads are an upper estimate:
 
 DynamoDB decides how many shards exist. With 8 or more open for the whole test, reads pass the free amount and cost $0.02 per 100,000, about 6 cents for each extra shard. AWS bills capacity by what is provisioned, so writes above it are throttled, not charged.
 
-IAM users cost nothing. The script creates no alarms, backups or autoscaling.
+IAM roles cost nothing. The script creates no alarms, backups or autoscaling.
 
 ## Setup
 
-Run this with your own AWS login. [AWS CloudShell](https://docs.aws.amazon.com/cloudshell/latest/userguide/welcome.html) already has the AWS CLI, so your admin login never has to reach the test machine.
+**1. Give the test machine an identity.** It is not an EC2 instance, so it cannot be handed a role; it needs a login that can switch to one. Install AWS CLI version 2 and set up a profile named `machine`. That login needs no permissions of its own. It must stay valid for the whole unattended run, about 35 hours.
+
+**2. Create the table and roles** with your own admin login. [AWS CloudShell](https://docs.aws.amazon.com/cloudshell/latest/userguide/welcome.html) already has the AWS CLI, so the admin login never has to reach the test machine.
 
 ```sh
-bash aws-test-table.sh create <region> ddbkfcon-test-<name>
+bash aws-test-table.sh create ap-south-1 ddbkfcon-test-<name> <ARN of the machine's user or role>
 ```
 
 It shows the account and the capacity already provisioned there, refuses to go over 25 units, and asks you to type the table name before it creates anything:
 
 - the table, with 20 write units, 1 read unit and a stream with new and old images
-- `<table>-reader`, which can only read that table's stream
-- `<table>-writer`, which can only put and delete items in that table
-- `<table>.credentials`, a file with one access key for each
+- `<table>-reader`, a role which can only read that table's stream
+- `<table>-writer`, a role which can only put and delete items in that table
+- `<table>.config`, the CLI profiles for the test machine, which hold no secret
 
-Users with keys replace the two roles planned earlier: the test runs unattended for about 35 hours, and a role's temporary credentials would expire. Copy the file to the test machine, `chmod 600` it, and never commit it or paste it into a chat. Then:
+Only the identity you name can use the two roles.
+
+**3. Add the profiles** in that file to `~/.aws/config` on the test machine, then check both. Each command must print the matching role:
 
 ```sh
-export AWS_SHARED_CREDENTIALS_FILE=<path to the file>
-AWS_PROFILE=reader   # for the Connect worker and StreamCheck
-AWS_PROFILE=writer   # for TestWriter
+AWS_PROFILE=reader aws sts get-caller-identity   # for the Connect worker and StreamCheck
+AWS_PROFILE=writer aws sts get-caller-identity   # for TestWriter
 ```
+
+The plugin cannot assume a role itself, so these profiles have the AWS CLI do it. `aws` must be on the worker's `PATH`. The credentials last an hour and are renewed on their own. If renewal still fails after five tries, the connector's task fails and must be restarted.
 
 ## Workload
 
@@ -64,7 +69,7 @@ DynamoDB lets a table save up some unused capacity, so throttling may take a min
 ## While it runs
 
 ```sh
-bash aws-test-table.sh status <region> <table>
+bash aws-test-table.sh status ap-south-1 <table>
 ```
 
 It prints the stream reads CloudWatch has counted for this table this month. Check it after each step, and **stop above 2 million**. It does not see other tables, and CloudWatch lags by some minutes. The Billing console is the authority on charges. `StreamCheck watch` shows how many shards are open.
@@ -72,9 +77,9 @@ It prints the stream reads CloudWatch has counted for this table this month. Che
 ## Cleanup
 
 ```sh
-bash aws-test-table.sh delete <region> <table>
+bash aws-test-table.sh delete ap-south-1 <table>
 ```
 
-It deletes the table, both users and their keys, after you type the table name. It refuses anything without this script's tag. Run it even if setup failed partway, then delete every copy of the credentials file.
+It deletes the table and both roles, after you type the table name. It refuses anything without this script's tag. Run it even if setup failed partway, then remove the profiles and the `machine` login from the test machine.
 
-`scripts/test-aws-test-table.sh` tests the script in a container without a network. LocalStack does not enforce IAM policies, so whether they allow exactly what the test needs is first checked on AWS.
+`scripts/test-aws-test-table.sh` tests the script in a container without a network. LocalStack does not enforce IAM policies, and its image has only version 1 of the CLI, so the permissions and the role profiles are first checked on AWS.
