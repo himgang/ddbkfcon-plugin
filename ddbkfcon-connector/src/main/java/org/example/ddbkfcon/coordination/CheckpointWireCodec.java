@@ -95,7 +95,7 @@ public final class CheckpointWireCodec {
         }
     }
 
-    private static void writeCheckpoint(DataOutputStream out, Checkpoint value) throws IOException {
+    static void writeCheckpoint(DataOutputStream out, Checkpoint value) throws IOException {
         validateCheckpoint(value);
         out.writeByte(CHECKPOINT);
         out.writeByte(VERSION);
@@ -111,7 +111,7 @@ public final class CheckpointWireCodec {
         out.writeLong(value.assignmentGeneration());
     }
 
-    private static Checkpoint readCheckpoint(ByteBuffer in, Shard expectedShard) {
+    static Checkpoint readCheckpoint(ByteBuffer in, Shard expectedShard) {
         require(in.get() == CHECKPOINT, "not a checkpoint");
         require(in.get() == VERSION, "unsupported checkpoint version");
         var shard = new Shard(readText(in), readText(in));
@@ -138,7 +138,7 @@ public final class CheckpointWireCodec {
                 || (value.position() == EmptyPrefix.INSTANCE && value.kind() == Kind.SHARD_END), "invalid position");
     }
 
-    private static void writeShard(DataOutputStream out, Shard shard) throws IOException {
+    static void writeShard(DataOutputStream out, Shard shard) throws IOException {
         require(shard != null, "missing shard");
         writeText(out, shard.streamIncarnation());
         writeText(out, shard.shardId());
@@ -149,7 +149,7 @@ public final class CheckpointWireCodec {
                 && !Character.isSpaceChar(c)), "missing or blank string field");
     }
 
-    private static void writeText(DataOutputStream out, String value) throws IOException {
+    static void writeText(DataOutputStream out, String value) throws IOException {
         require(value != null && value.length() <= MAX_TEXT_BYTES, "invalid string length");
         validateText(value);
         require(StandardCharsets.UTF_8.newEncoder().canEncode(value), "invalid string field");
@@ -159,7 +159,7 @@ public final class CheckpointWireCodec {
         out.write(bytes);
     }
 
-    private static String readText(ByteBuffer in) {
+    static String readText(ByteBuffer in) {
         int size = in.getInt();
         require(size > 0 && size <= MAX_TEXT_BYTES && size <= in.remaining(), "invalid UTF-8 length");
         try {
@@ -172,14 +172,14 @@ public final class CheckpointWireCodec {
         }
     }
 
-    private static void require(boolean valid, String message) {
+    static void require(boolean valid, String message) {
         if (!valid) throw new IllegalArgumentException(message);
     }
 
-    private interface Writer { void write(DataOutputStream out) throws IOException; }
-    private interface Reader<T> { T read(ByteBuffer in); }
+    interface Writer { void write(DataOutputStream out) throws IOException; }
+    interface Reader<T> { T read(ByteBuffer in); }
 
-    private static byte[] write(Writer writer) {
+    static byte[] write(Writer writer) {
         var buffer = new ByteArrayOutputStream();
         try (var out = new DataOutputStream(buffer)) {
             writer.write(out);
@@ -189,7 +189,7 @@ public final class CheckpointWireCodec {
         return buffer.toByteArray();
     }
 
-    private static <T> T read(byte[] bytes, int limit, Reader<T> reader) {
+    static <T> T read(byte[] bytes, int limit, Reader<T> reader) {
         require(bytes != null && bytes.length <= limit, "invalid wire length");
         var in = ByteBuffer.wrap(bytes);
         try {
