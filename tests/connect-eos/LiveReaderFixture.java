@@ -7,17 +7,13 @@ import java.nio.file.StandardOpenOption;
 import java.time.Clock;
 import java.time.Duration;
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.EnumSet;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
-import org.apache.kafka.clients.consumer.KafkaConsumer;
-import org.apache.kafka.common.TopicPartition;
 import org.apache.kafka.common.config.ConfigDef;
-import org.apache.kafka.common.serialization.ByteArrayDeserializer;
 import org.apache.kafka.connect.connector.Task;
 import org.apache.kafka.connect.errors.ConnectException;
 import org.apache.kafka.connect.source.ConnectorTransactionBoundaries;
@@ -28,10 +24,10 @@ import org.apache.kafka.connect.source.SourceTask;
 import org.example.ddbkfcon.connector.StartingPositionVerifier.*;
 import org.example.ddbkfcon.coordination.CheckpointReconciler;
 import org.example.ddbkfcon.coordination.CheckpointRecoveryAdapter;
-import org.example.ddbkfcon.coordination.CheckpointWireCodec;
 import org.example.ddbkfcon.coordination.FixedSlotOwnershipValidator.*;
 import org.example.ddbkfcon.coordination.SealedAlphaProfileValidator;
 import org.example.ddbkfcon.coordination.SealedAlphaProfileValidator.*;
+import org.example.ddbkfcon.coordination.StoredCheckpointReader;
 import software.amazon.awssdk.services.dynamodb.model.*;
 import software.amazon.awssdk.services.dynamodb.model.Record;
 import software.amazon.awssdk.services.dynamodb.streams.DynamoDbStreamsClient;
@@ -152,104 +148,47 @@ public final class LiveReaderFixture extends SourceConnector {
 
         @Override public void stop() {
             if (delegate != null) delegate.stop();
-            if (stored != null) stored.consumer.close(Duration.ofSeconds(2));
+            if (stored != null) stored.reader.close();
         }
         @Override public String version() { return "0.1.0-SNAPSHOT"; }
 
         /** Rebuilds the exact read cut from Kafka on every poll; keeps nothing the task itself emitted. */
         private final class StoredEvidence implements SyntheticFixedSlotRuntime.ExactEvidence {
+            private final int slot;
             private final CheckpointReconciler.Shard shard;
-            private final CheckpointWireCodec.Shard wireShard;
-            private final Map<String, String> partition;
-            private final TopicPartition witnesses = new TopicPartition(WITNESS, 0);
-            private final KafkaConsumer<byte[], byte[]> consumer;
-            private byte[] latest;
+            private final StoredCheckpointReader reader;
 
             StoredEvidence(int slot) {
+                this.slot = slot;
                 shard = new CheckpointReconciler.Shard(STREAM, SHARDS.get(slot));
-                wireShard = new CheckpointWireCodec.Shard(STREAM, SHARDS.get(slot));
-                partition = SourcePositionCodec.encodePartition(new SourcePositionCodec.Partition(STREAM, SHARDS.get(slot)));
-                consumer = new KafkaConsumer<>(Map.of("bootstrap.servers", env("BOOTSTRAP"),
-                        "isolation.level", "read_committed", "enable.auto.commit", "false"),
-                        new ByteArrayDeserializer(), new ByteArrayDeserializer());
-                consumer.assign(List.of(witnesses));
-                consumer.seekToBeginning(List.of(witnesses));
+                reader = StoredCheckpointReader.open(Map.of("bootstrap.servers", env("BOOTSTRAP")), WITNESS,
+                        Set.of(shard), context.offsetStorageReader());
             }
 
-            @Override public SyntheticFixedSlotRuntime.ExactReadCut current() throws IOException {
-                long deadline = System.nanoTime() + Duration.ofSeconds(30).toNanos();
-                while (true) {
-                    var offset = CheckpointRecoveryAdapter.offsetRead(context.offsetStorageReader().offset(partition));
-                    readWitnesses(deadline);
-                    var witness = latest == null ? CheckpointRecoveryAdapter.NonValue.ABSENT
-                            : CheckpointRecoveryAdapter.present(latest);
-                    var cut = cut(offset, witness);
-                    if (cut != null) return cut;
-                    // Another task's open transaction can briefly hide one of the two committed values.
-                    if (System.nanoTime() > deadline) throw new IOException("Stored offset and witness disagree");
-                    pause();
-                }
-            }
-
-            private void readWitnesses(long deadline) throws IOException {
-                long end = consumer.endOffsets(List.of(witnesses)).get(witnesses);
-                while (consumer.position(witnesses) < end) {
-                    if (System.nanoTime() > deadline) throw new IOException("Witness read timed out");
-                    for (var record : consumer.poll(Duration.ofMillis(200))) {
-                        if (!Arrays.equals(record.key(), CheckpointWireCodec.encodeKey(wireShard))) continue;
-                        var next = CheckpointWireCodec.decodeWitness(record.value(), wireShard);
-                        var link = latest == null ? CheckpointWireCodec.Initial.INSTANCE : new CheckpointWireCodec.Linked(
-                                CheckpointWireCodec.decodeWitness(latest, wireShard).checkpoint());
-                        if (!link.equals(next.link())) throw new IOException("Broken witness chain");
-                        latest = record.value();
-                    }
-                }
-            }
-
-            private SyntheticFixedSlotRuntime.ExactReadCut cut(CheckpointRecoveryAdapter.Read offset,
-                    CheckpointRecoveryAdapter.Read witness) {
-                var now = Clock.systemUTC().instant();
+            @Override public SyntheticFixedSlotRuntime.ExactReadCut current() {
+                var reads = reader.observe(Duration.ofSeconds(30)).get(shard);
                 CheckpointReconciler.Anchor anchor;
                 StartPosition position;
-                if (latest == null) {
-                    if (offset != CheckpointRecoveryAdapter.NonValue.ABSENT) return null;
+                if (reads.witness() == CheckpointRecoveryAdapter.NonValue.ABSENT) {
+                    // Freshness is a fixture assertion, not something this observation establishes.
                     anchor = new CheckpointReconciler.Fresh(shard);
-                    position = new Baseline(sequence(SHARDS.indexOf(shard.shardId()), 1));
+                    position = new Baseline(sequence(slot, 1));
                 } else {
-                    var decoded = CheckpointWireCodec.decodeWitness(latest, wireShard);
-                    var head = model(decoded.checkpoint());
-                    anchor = new CheckpointReconciler.Head(new CheckpointReconciler.Witness(head,
-                            decoded.link() instanceof CheckpointWireCodec.Linked linked ? model(linked.predecessor()) : null));
-                    position = new Recovery(head);
+                    var decoded = CheckpointRecoveryAdapter.witness(reads.witness(), shard);
+                    if (decoded == null) throw new ConnectException("No usable committed witness: " + reads);
+                    anchor = new CheckpointReconciler.Head(decoded);
+                    position = new Recovery(decoded.checkpoint());
                 }
-                var reads = new CheckpointRecoveryAdapter.Reads(offset, witness);
                 var authority = new CheckpointRecoveryAdapter.Authority(new CheckpointRecoveryAdapter.Attestation(
                         new CheckpointReconciler.Preconditions(true, true, true, true), anchor,
                         CheckpointReconciler.NoAttempt.INSTANCE), Set.of(), Map.of());
-                // The production recovery decision, not an equality check here, rejects a disagreeing pair.
-                if (CheckpointRecoveryAdapter.recover(shard, reads, Map.of(), authority).action()
-                        == CheckpointReconciler.Action.HALT) return null;
+                var now = Clock.systemUTC().instant();
                 var cut = new Cut(shard, UUID.randomUUID().toString(), position);
                 var retention = new RetentionAdmissionGate.VerifiedEvidence(STREAM, now, now.plusSeconds(60),
                         Duration.ofMinutes(1), new RetentionAdmissionGate.StopEnvelope(Duration.ofHours(24),
                         Duration.ofHours(20), Duration.ofHours(4)), EnumSet.allOf(RetentionAdmissionGate.VerifiedCheck.class));
                 return new SyntheticFixedSlotRuntime.ExactReadCut(manifest(), Map.of(shard,
                         new SyntheticFixedSlotRuntime.ExactShard(cut, reads, Map.of(), new BoundEvidence(cut, retention, authority))));
-            }
-
-            private CheckpointReconciler.Checkpoint model(CheckpointWireCodec.Checkpoint wire) {
-                return new CheckpointReconciler.Checkpoint(wire.version(), shard, new CheckpointReconciler.Sequence(
-                        ((CheckpointWireCodec.Sequence) wire.position()).exact()), wire.batchId(),
-                        wire.assignmentGeneration(), CheckpointReconciler.Kind.valueOf(wire.kind().name()));
-            }
-
-            private static void pause() {
-                try {
-                    Thread.sleep(100);
-                } catch (InterruptedException e) {
-                    Thread.currentThread().interrupt();
-                    throw new ConnectException(e);
-                }
             }
         }
     }
