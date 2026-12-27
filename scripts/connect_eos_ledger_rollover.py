@@ -68,6 +68,11 @@ def chains(rows):
     return result
 
 
+def stopped(pid):
+    # The state follows the command name, which is in parentheses and may contain spaces.
+    return all(stat.read_text().rpartition(')')[2].split()[0] == 'T' for stat in Path(f'/proc/{pid}/task').glob('*/stat'))
+
+
 def exercise(root, kafka, work, broker, cluster, spawn, run, exited, broker_process, *, frozen=False):
     work = Path(work).resolve()
     bootstrap = f'127.0.0.1:{broker}'
@@ -231,6 +236,8 @@ topic.creation.enable=false
         stale = wait(lambda: next((line.split()[1] for line in events() if line.startswith('READING')), None), 'a read in flight')
         first = worker
         os.killpg(first.pid, signal.SIGSTOP)
+        # Under load, threads can keep running for a moment after the signal is sent.
+        wait(lambda: stopped(first.pid), 'every thread of the first worker to stop')
         (gates / f'split-{A}').touch()
         (gates / 'hold-read').unlink()
         second = work / 'second.properties'
@@ -241,7 +248,7 @@ topic.creation.enable=false
         wait(lambda: counts() == after_split, 'the replacement to finish the shard and its children')
         check_output(read(TOPIC), after_split)
         if f'RETURNED {stale}' in events():
-            raise AssertionError('The first worker was not frozen')
+            raise AssertionError(f'The first worker was not frozen: {events()!r}')
         committed = read(WITNESS)
         print('FROZEN: the replacement worker finished the shard and its children', flush=True)
 

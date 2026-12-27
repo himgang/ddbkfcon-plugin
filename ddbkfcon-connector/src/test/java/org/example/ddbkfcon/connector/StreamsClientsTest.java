@@ -59,15 +59,19 @@ public class StreamsClientsTest {
             try (var out = exchange.getResponseBody()) { out.write(body); }
         });
         server.start();
-        try (var client = StreamsClients.create(ARN, URI.create("http://127.0.0.1:" + server.getAddress().getPort()),
-                StaticCredentialsProvider.create(AwsBasicCredentials.create("fake", "fake")), Duration.ofMillis(300),
-                Duration.ofSeconds(2))) {
+        var endpoint = URI.create("http://127.0.0.1:" + server.getAddress().getPort());
+        var credentials = StaticCredentialsProvider.create(AwsBasicCredentials.create("fake", "fake"));
+        // Only the stalled request may depend on time, so a slow machine cannot use up the scripted replies.
+        try (var client = StreamsClients.create(ARN, endpoint, credentials, StreamsClients.ATTEMPT_TIMEOUT,
+                StreamsClients.CALL_TIMEOUT);
+             var impatient = StreamsClients.create(ARN, endpoint, credentials, Duration.ofMillis(300),
+                     Duration.ofSeconds(2))) {
             assertEquals(client.getRecords(r -> r.shardIterator("i")).nextShardIterator(), "next");
             assertEquals(authorizations.size(), 2);
             expectThrows(LimitExceededException.class, () -> client.getRecords(r -> r.shardIterator("i")));
             assertEquals(authorizations.size(), 5);
             // Every later request stalls; the client must return instead of holding the task.
-            expectThrows(SdkClientException.class, () -> client.getRecords(r -> r.shardIterator("i")));
+            expectThrows(SdkClientException.class, () -> impatient.getRecords(r -> r.shardIterator("i")));
         } finally {
             server.stop(0);
             threads.shutdownNow();
