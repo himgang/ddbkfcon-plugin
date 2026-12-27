@@ -1,5 +1,6 @@
 package org.example.ddbkfcon.coordination;
 
+import java.util.Base64;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -37,6 +38,39 @@ public final class CheckpointRecoveryAdapter {
     public static Read present(byte[] bytes) {
         return bytes == null || bytes.length > CheckpointWireCodec.MAX_WITNESS_BYTES
                 ? NonValue.INVALID : new Present(bytes);
+    }
+
+    private static final String OFFSET_FIELD = "checkpoint";
+
+    /** The only source-offset representation that recovery accepts. */
+    static Map<String, String> connectOffset(CheckpointWireCodec.Checkpoint checkpoint) {
+        return Map.of(OFFSET_FIELD, Base64.getUrlEncoder().withoutPadding()
+                .encodeToString(CheckpointWireCodec.encodeCheckpoint(checkpoint)));
+    }
+
+    /** Observe an offset returned by Connect's offset reader. Connect reports both a missing key and a
+     * tombstone as null, so ABSENT here never proves freshness. Any other shape, including a bare
+     * sequence-number offset, is INVALID rather than absent. */
+    public static Read offsetRead(Map<String, ?> offset) {
+        if (offset == null) return NonValue.ABSENT;
+        if (offset.size() != 1 || !(offset.get(OFFSET_FIELD) instanceof String text)) return NonValue.INVALID;
+        try {
+            var bytes = Base64.getUrlDecoder().decode(text);
+            return Base64.getUrlEncoder().withoutPadding().encodeToString(bytes).equals(text)
+                    ? present(bytes) : NonValue.INVALID;
+        } catch (IllegalArgumentException e) {
+            return NonValue.INVALID;
+        }
+    }
+
+    public static CheckpointWireCodec.Checkpoint toWire(Checkpoint model) {
+        var position = switch (model.position()) {
+            case Sequence sequence -> new CheckpointWireCodec.Sequence(sequence.exact());
+            case EmptyPrefix ignored -> CheckpointWireCodec.EmptyPrefix.INSTANCE;
+        };
+        return new CheckpointWireCodec.Checkpoint(model.version(), new CheckpointWireCodec.Shard(
+                model.shard().streamIncarnation(), model.shard().shardId()), position, model.batchId(),
+                model.assignmentGeneration(), CheckpointWireCodec.Kind.valueOf(model.kind().name()));
     }
 
     /** One effective offset and one current witness head. Report competing heads as INVALID;

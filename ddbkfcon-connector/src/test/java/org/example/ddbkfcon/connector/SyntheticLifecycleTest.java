@@ -84,7 +84,7 @@ public class SyntheticLifecycleTest {
         var sdk = new SdkFixedSlotReaderTest.FakeSdk();
         var supplied = new AtomicReference<SyntheticFixedSlotRuntime.ExactReadCut>();
         var task = new DdbSourceTask(SyntheticFixedSlotRuntime.withSdk(0, () -> EVIDENCE, supplied::get,
-                Clock.fixed(NOW, ZoneOffset.UTC), new SdkFixedSlotReader(sdk, "data")));
+                Clock.fixed(NOW, ZoneOffset.UTC), new SdkFixedSlotReader(sdk, "data", "witness")));
         task.start(TASK);
         assertThrows(ConnectException.class, task::poll);
         var other = new StartingPositionVerifier.Cut(shard, "fresh", new StartingPositionVerifier.Baseline(NEXT));
@@ -100,7 +100,7 @@ public class SyntheticLifecycleTest {
                 new SyntheticFixedSlotRuntime.ExactShard(cut, reads, Map.of(), bound))));
         sdk.pages.add(SdkFixedSlotReaderTest.page("next", SdkFixedSlotReaderTest.record(SEQUENCE)));
         assertEquals(task.poll().getFirst().sourceOffset(),
-                SourcePositionCodec.encodeOffset(new SourcePositionCodec.Offset(SEQUENCE)));
+                SdkFixedSlotReaderTest.offset(shard, SEQUENCE, "progress-" + SEQUENCE));
         assertSdkRequest(sdk, "AT_SEQUENCE_NUMBER");
     }
 
@@ -116,7 +116,7 @@ public class SyntheticLifecycleTest {
         var sdk = new SdkFixedSlotReaderTest.FakeSdk();
         var supplied = new AtomicReference<SyntheticFixedSlotRuntime.ExactReadCut>();
         var task = new DdbSourceTask(SyntheticFixedSlotRuntime.withSdk(0, () -> EVIDENCE, supplied::get,
-                Clock.fixed(NOW, ZoneOffset.UTC), new SdkFixedSlotReader(sdk, "data")));
+                Clock.fixed(NOW, ZoneOffset.UTC), new SdkFixedSlotReader(sdk, "data", "witness")));
         task.start(TASK);
 
         var bound = new StartingPositionVerifier.BoundEvidence(cut, recovery.retention(), observations.authority());
@@ -141,7 +141,7 @@ public class SyntheticLifecycleTest {
         supplied.set(new SyntheticFixedSlotRuntime.ExactReadCut(HEAD, Map.of(shard, admitted)));
         sdk.pages.add(SdkFixedSlotReaderTest.page("next", SdkFixedSlotReaderTest.record(NEXT)));
         assertEquals(task.poll().getFirst().sourceOffset(),
-                SourcePositionCodec.encodeOffset(new SourcePositionCodec.Offset(NEXT)));
+                SdkFixedSlotReaderTest.offset(shard, NEXT, "progress-" + NEXT));
         assertSdkRequest(sdk, "AFTER_SEQUENCE_NUMBER");
     }
 
@@ -176,12 +176,48 @@ public class SyntheticLifecycleTest {
                 second, new SyntheticFixedSlotRuntime.ExactShard(secondCut, absent, Map.of(), firstBound)));
         var sdk = new SdkFixedSlotReaderTest.FakeSdk();
         var task = new DdbSourceTask(SyntheticFixedSlotRuntime.withSdk(0, () -> deployment, () -> cut,
-                Clock.fixed(NOW, ZoneOffset.UTC), new SdkFixedSlotReader(sdk, "data")));
+                Clock.fixed(NOW, ZoneOffset.UTC), new SdkFixedSlotReader(sdk, "data", "witness")));
         task.start(FixedSlotAlphaBoundary.publishedConfigs(2, FixedSlotAlphaBoundary.properties(CONNECTOR),
                 deployment).getFirst());
         assertTrue(expectThrows(ConnectException.class, task::poll).getMessage().contains(secondId));
         assertTrue(sdk.opens.isEmpty());
         assertTrue(sdk.reads.isEmpty());
+    }
+
+    @Test
+    public void finishedShardDoesNotStopItsSiblingInTheSameSlot() {
+        String secondId = "shardId-000000000000000000002";
+        var head = new Manifest(DEPLOYMENT, 1,
+                List.of(new Slot("0", 1, List.of(SHARD, secondId)), new Slot("1", 1, List.of())));
+        var deployment = new FixedSlotAlphaBoundary.Evidence(SEAL, EVIDENCE.worker(), EVIDENCE.startup(), head,
+                new PublishedHead(head), Set.of(SHARD, secondId));
+        var checks = new Preconditions(true, true, true, true);
+        var first = new Shard(STREAM, SHARD);
+        var second = new Shard(STREAM, secondId);
+        var end = new Checkpoint(1, first, new Sequence(SEQUENCE), "end", 1, Kind.SHARD_END);
+        var wire = CheckpointRecoveryAdapter.toWire(end);
+        var endReads = new Reads(CheckpointRecoveryAdapter.present(CheckpointWireCodec.encodeCheckpoint(wire)),
+                CheckpointRecoveryAdapter.present(CheckpointWireCodec.encodeWitness(
+                        new CheckpointWireCodec.Witness(wire, CheckpointWireCodec.Initial.INSTANCE))));
+        var endCut = new StartingPositionVerifier.Cut(first, "end", new StartingPositionVerifier.Recovery(end));
+        var freshCut = new StartingPositionVerifier.Cut(second, "fresh", new StartingPositionVerifier.Baseline(SEQUENCE));
+        var cut = new SyntheticFixedSlotRuntime.ExactReadCut(head, Map.of(
+                first, new SyntheticFixedSlotRuntime.ExactShard(endCut, endReads, Map.of(),
+                        new StartingPositionVerifier.BoundEvidence(endCut, recovery().retention(), new Authority(
+                                new Attestation(checks, new Head(new Witness(end, null)), NoAttempt.INSTANCE),
+                                Set.of(), Map.of()))),
+                second, new SyntheticFixedSlotRuntime.ExactShard(freshCut, new Reads(NonValue.ABSENT, NonValue.ABSENT),
+                        Map.of(), new StartingPositionVerifier.BoundEvidence(freshCut, recovery().retention(),
+                                new Authority(new Attestation(checks, new Fresh(second), NoAttempt.INSTANCE),
+                                        Set.of(), Map.of())))));
+        var sdk = new SdkFixedSlotReaderTest.FakeSdk();
+        sdk.pages.add(SdkFixedSlotReaderTest.page("next", SdkFixedSlotReaderTest.record(SEQUENCE)));
+        var task = new DdbSourceTask(SyntheticFixedSlotRuntime.withSdk(0, () -> deployment, () -> cut,
+                Clock.fixed(NOW, ZoneOffset.UTC), new SdkFixedSlotReader(sdk, "data", "witness")));
+        task.start(FixedSlotAlphaBoundary.publishedConfigs(2, FixedSlotAlphaBoundary.properties(CONNECTOR),
+                deployment).getFirst());
+        assertEquals(task.poll().size(), 2);
+        assertEquals(sdk.opens.stream().map(request -> request.shardId()).toList(), List.of(secondId));
     }
 
     @Test

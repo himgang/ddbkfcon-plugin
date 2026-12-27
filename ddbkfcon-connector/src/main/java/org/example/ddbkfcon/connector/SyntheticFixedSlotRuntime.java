@@ -80,24 +80,32 @@ final class SyntheticFixedSlotRuntime {
                 }
                 var action = StartingPositionVerifier.verify(cut, now, input.reads(), input.parentReads(),
                         input.evidence());
-                if (action != Action.START && action != Action.RESUME) {
+                boolean completed = StartingPositionVerifier.completed(cut, now, input.reads(),
+                        input.parentReads(), input.evidence());
+                if (action != Action.START && action != Action.RESUME && !completed) {
                     throw new ConnectException("No admitted exact start or resume for " + shard);
                 }
                 if (cut.position() instanceof StartingPositionVerifier.Recovery resume
                         && resume.checkpoint().assignmentGeneration() > manifest.generation()) {
                     throw new ConnectException("Checkpoint belongs to a future assignment for " + shard);
                 }
-                cuts.add(cut);
+                // A durably finished shard needs no reads, but the slot's other shards carry on.
+                if (!completed) cuts.add(cut);
             }
-            var admitted = new AdmittedCuts(cuts);
-            return cuts.isEmpty() ? List::of : () -> reader.pollExact(admitted);
+            var admitted = new AdmittedCuts(cuts, manifest.generation());
+            return () -> reader.pollExact(admitted);
         });
     }
 
     static final class AdmittedCuts {
         private final List<Cut> cuts;
-        private AdmittedCuts(List<Cut> cuts) { this.cuts = List.copyOf(cuts); }
+        private final long generation;
+        private AdmittedCuts(List<Cut> cuts, long generation) {
+            this.cuts = List.copyOf(cuts);
+            this.generation = generation;
+        }
         List<Cut> cuts() { return cuts; }
+        long generation() { return generation; }
     }
 
     @FunctionalInterface

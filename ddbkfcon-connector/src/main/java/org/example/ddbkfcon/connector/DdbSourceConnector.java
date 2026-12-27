@@ -20,6 +20,7 @@ import java.util.concurrent.atomic.AtomicReference;
 import org.apache.kafka.common.config.ConfigDef;
 import org.apache.kafka.connect.connector.Task;
 import org.apache.kafka.connect.errors.ConnectException;
+import org.apache.kafka.connect.source.ExactlyOnceSupport;
 import org.apache.kafka.connect.source.SourceConnector;
 import org.example.ddbkfcon.coordination.SealedAlphaProfileValidator.Property;
 
@@ -75,6 +76,12 @@ public final class DdbSourceConnector extends SourceConnector {
     List<Map<String, String>> previewFixedSlotTaskConfigs(int maxTasks, List<Property> submitted,
             FixedSlotAlphaBoundary.Evidence trusted) {
         return FixedSlotAlphaBoundary.preview(maxTasks, submitted, trusted);
+    }
+
+    /** Only the injected fixed-slot path emits checkpoint batches; the public connector claims nothing. */
+    @Override
+    public ExactlyOnceSupport exactlyOnceSupport(Map<String, String> properties) {
+        return deploymentEvidence == null ? ExactlyOnceSupport.UNSUPPORTED : ExactlyOnceSupport.SUPPORTED;
     }
 
     @Override

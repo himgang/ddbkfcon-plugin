@@ -8,6 +8,7 @@ import org.example.ddbkfcon.coordination.CheckpointRecoveryAdapter.Authority;
 import org.example.ddbkfcon.coordination.CheckpointRecoveryAdapter.Reads;
 import org.example.ddbkfcon.coordination.CheckpointReconciler.Action;
 import org.example.ddbkfcon.coordination.CheckpointReconciler.Checkpoint;
+import org.example.ddbkfcon.coordination.CheckpointReconciler.Decision;
 import org.example.ddbkfcon.coordination.CheckpointReconciler.Shard;
 
 /** Offline, point-in-time starting-position check. No source I/O, authority discovery, or release approval. */
@@ -37,15 +38,8 @@ public final class StartingPositionVerifier {
      * to its exact position at {@code now}; COMPLETE and ambiguous or expired inputs do not admit reads. */
     public static Action verify(Cut requested, Instant now, Reads targetReads, Map<Shard, Reads> parentReads,
                                 BoundEvidence supplied) {
-        if (requested == null || requested.shard() == null || !text(requested.shard().streamIncarnation())
-                || !text(requested.shard().shardId()) || !text(requested.cutId()) || supplied == null
-                || !requested.equals(supplied.cut()) || RetentionAdmissionGate.evaluate(
-                        requested.shard().streamIncarnation(), now, supplied.retention())
-                        != RetentionAdmissionGate.Decision.ADMIT) {
-            return Action.HALT;
-        }
-        var decision = CheckpointRecoveryAdapter.recover(requested.shard(), targetReads, parentReads,
-                supplied.authority());
+        var decision = decide(requested, now, targetReads, parentReads, supplied);
+        if (decision == null) return Action.HALT;
         return switch (requested.position()) {
             case Baseline baseline -> text(baseline.inclusiveSequence()) && decision.action() == Action.START
                     ? Action.START : Action.HALT;
@@ -53,6 +47,28 @@ public final class StartingPositionVerifier {
                     ? Action.RESUME : Action.HALT;
             case null -> Action.HALT;
         };
+    }
+
+    /** True only for the exact reconciled terminal checkpoint under the same evidence rules as
+     * {@link #verify}. The shard needs no further reads; this never admits one. */
+    public static boolean completed(Cut requested, Instant now, Reads targetReads, Map<Shard, Reads> parentReads,
+                                    BoundEvidence supplied) {
+        var decision = decide(requested, now, targetReads, parentReads, supplied);
+        return decision != null && decision.action() == Action.COMPLETE
+                && requested.position() instanceof Recovery recovery
+                && decision.checkpoint().equals(recovery.checkpoint());
+    }
+
+    private static Decision decide(Cut requested, Instant now, Reads targetReads, Map<Shard, Reads> parentReads,
+                                   BoundEvidence supplied) {
+        if (requested == null || requested.shard() == null || !text(requested.shard().streamIncarnation())
+                || !text(requested.shard().shardId()) || !text(requested.cutId()) || supplied == null
+                || !requested.equals(supplied.cut()) || RetentionAdmissionGate.evaluate(
+                        requested.shard().streamIncarnation(), now, supplied.retention())
+                        != RetentionAdmissionGate.Decision.ADMIT) {
+            return null;
+        }
+        return CheckpointRecoveryAdapter.recover(requested.shard(), targetReads, parentReads, supplied.authority());
     }
 
     private static boolean text(String value) {

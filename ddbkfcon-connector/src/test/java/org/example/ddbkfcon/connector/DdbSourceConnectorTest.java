@@ -21,6 +21,7 @@ import java.util.Set;
 import org.apache.kafka.common.config.ConfigException;
 import org.apache.kafka.connect.connector.Connector;
 import org.apache.kafka.connect.errors.ConnectException;
+import org.apache.kafka.connect.source.ExactlyOnceSupport;
 import org.testng.annotations.Test;
 
 public class DdbSourceConnectorTest {
@@ -49,6 +50,7 @@ public class DdbSourceConnectorTest {
         failsClosed(() -> connector.start(VALID));
         failsClosed(() -> connector.start(Map.of()));
         failsClosed(() -> connector.taskConfigs(0));
+        assertEquals(connector.exactlyOnceSupport(VALID), ExactlyOnceSupport.UNSUPPORTED);
         connector.stop();
         connector.stop();
         failsClosed(() -> connector.start(VALID));

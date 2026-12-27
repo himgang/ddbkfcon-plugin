@@ -5,7 +5,6 @@ import org.apache.kafka.connect.source.SourceRecord;
 import org.example.ddbkfcon.connector.SourcePositionCodec;
 
 import java.util.ArrayList;
-import java.util.Base64;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
@@ -72,7 +71,7 @@ public final class CheckpointBatchBuilder {
         require(remainingBytes >= witnessValue.length + (long) witnessKey.length, "batch payload too large");
         var partition = SourcePositionCodec.encodePartition(
                 new SourcePositionCodec.Partition(shard.streamIncarnation(), shard.shardId()));
-        var offset = Map.of("checkpoint", Base64.getUrlEncoder().withoutPadding().encodeToString(encodeCheckpoint(checkpoint)));
+        var offset = CheckpointRecoveryAdapter.connectOffset(checkpoint);
         var records = new ArrayList<SourceRecord>(outputs.size() + 1);
         for (var output : outputs) {
             checkTime(startedAtNanos, clock, limits);
