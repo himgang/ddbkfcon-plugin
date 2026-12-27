@@ -12,9 +12,11 @@ import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Properties;
 import java.util.UUID;
 import java.util.stream.Collectors;
 import org.apache.kafka.common.config.ConfigDef;
+import org.apache.kafka.common.utils.AppInfoParser;
 import org.apache.kafka.connect.connector.ConnectorContext;
 import org.apache.kafka.connect.connector.Task;
 import org.apache.kafka.connect.errors.ConnectException;
@@ -35,7 +37,8 @@ import software.amazon.awssdk.services.dynamodb.streams.DynamoDbStreamsClient;
 /** Test-only plugin joining the ledger coordinator, shard discovery and SDK reader in a live worker.
  *
  * <p>Real: the ledger and its init record, topic identities, stored offsets, witnesses, task publication,
- * fencing and the age bound on unread changes. Synthetic: the stream and the sealed worker profile. */
+ * fencing, the age bound on unread changes, and the sealed worker, connector and ledger settings.
+ * Synthetic: the stream, the artifact digests, and the claim that no launch override changed the worker file. */
 public final class LedgerRolloverFixture extends SourceConnector {
     private static final String NAME = "ledger-rollover";
     private static final String STREAM =
@@ -52,22 +55,22 @@ public final class LedgerRolloverFixture extends SourceConnector {
     private static final int PAGE = 2;
     /** Child to parent. The children of a root appear, and the root closes, when its gate file exists. */
     private static final Map<String, String> PARENTS = Map.of("shardId-00000000000000000000-c", "shardId-00000000000000000000-a", "shardId-00000000000000000000-d", "shardId-00000000000000000000-a", "shardId-00000000000000000000-e", "shardId-00000000000000000000-b");
-    private static final Map<String, String> CONNECTOR = Map.of(
-            "name", NAME, "connector.class", DdbSourceConnector.class.getName(), "tasks.max", "2",
-            "transforms", "", "errors.tolerance", "none", "exactly.once.support", "required",
-            "transaction.boundary", "poll", "stream.incarnation", STREAM, "topic", TOPIC, "witness.topic", WITNESS);
-    private static final Map<String, String> SYNTHETIC_WORKER = Map.of(
-            "bootstrap.servers", "127.0.0.1:1", "group.id", "synthetic-group",
-            "config.storage.topic", "synthetic-config", "offset.storage.topic", "synthetic-offset",
-            "status.storage.topic", "synthetic-status", "key.converter", "synthetic-key",
-            "value.converter", "synthetic-value", "header.converter", "synthetic-header",
-            "config.providers", "", "exactly.once.source.support", "enabled");
-    private static final Deployment DEPLOYMENT =
-            new Deployment("synthetic-group", NAME, "synthetic-offset", STREAM);
+    /** The ledger ID is added from the runner's pin. */
+    private static final Map<String, String> CONNECTOR = Map.ofEntries(
+            Map.entry("name", NAME),
+            Map.entry("connector.class", DdbSourceConnector.class.getName()),
+            Map.entry("tasks.max", "2"),
+            Map.entry("transforms", ""),
+            Map.entry("errors.tolerance", "none"),
+            Map.entry("exactly.once.support", "required"),
+            Map.entry("transaction.boundary", "poll"),
+            Map.entry("stream.incarnation", STREAM),
+            Map.entry("topic", TOPIC),
+            Map.entry("witness.topic", WITNESS),
+            Map.entry("ledger.topic", LEDGER));
 
     private LedgerCoordinator coordinator;
     private DdbSourceConnector delegate;
-    private String ledgerId;
 
     private static Map<String, String> client(String bootstrap) { return Map.of("bootstrap.servers", bootstrap); }
     private static Map<String, String> client() { return client(System.getenv("DDBKFCON_LIVE_BOOTSTRAP")); }
@@ -81,19 +84,32 @@ public final class LedgerRolloverFixture extends SourceConnector {
         }
     }
 
-    /** The delegate keeps its sealed profile, which has no ledger settings yet. */
+    /** The settings this worker was really started with. */
+    private static Map<String, String> worker() {
+        var settings = new Properties();
+        try (var reader = Files.newBufferedReader(Path.of(System.getenv("DDBKFCON_LIVE_WORKER")))) {
+            settings.load(reader);
+        } catch (IOException e) {
+            throw new ConnectException(e);
+        }
+        return settings.stringPropertyNames().stream().collect(Collectors.toMap(key -> key, settings::getProperty));
+    }
+
+    private static Deployment deployment() {
+        return new Deployment(worker().get("group.id"), NAME, worker().get("offset.storage.topic"), STREAM);
+    }
+
+    /** Only the plugin class differs from the sealed connector settings. */
     private static Map<String, String> inner(Map<String, String> properties) {
         var config = new HashMap<>(properties);
         config.remove("task.class");
-        if (!LEDGER.equals(config.remove("ledger.topic")) || config.remove("ledger.id") == null
-                || !LedgerRolloverFixture.class.getName().equals(config.replace("connector.class", DdbSourceConnector.class.getName()))) {
+        if (!LedgerRolloverFixture.class.getName().equals(config.replace("connector.class", DdbSourceConnector.class.getName()))) {
             throw new ConnectException("Unexpected ledger fixture config");
         }
         return config;
     }
 
     @Override public void start(Map<String, String> properties) {
-        ledgerId = properties.get("ledger.id");
         var connect = context();
         var observed = new ConnectorContext() {
             @Override public void requestTaskReconfiguration() {
@@ -110,8 +126,8 @@ public final class LedgerRolloverFixture extends SourceConnector {
             }
             @Override public void raiseError(Exception error) { connect.raiseError(error); }
         };
-        coordinator = LedgerCoordinator.open(client(), SETTINGS, ledgerId, new InMemoryStreams("connector"), observed);
-        delegate = new DdbSourceConnector(() -> evidence(coordinator.manifest(DEPLOYMENT)));
+        coordinator = LedgerCoordinator.open(client(), SETTINGS, properties.get("ledger.id"), new InMemoryStreams("connector"), observed);
+        delegate = new DdbSourceConnector(() -> evidence(coordinator.manifest(deployment())));
         delegate.start(inner(properties));
         coordinator.start(Duration.ofMillis(500), observed);
     }
@@ -121,8 +137,6 @@ public final class LedgerRolloverFixture extends SourceConnector {
         return delegate.taskConfigs(maxTasks).stream().map(config -> {
             var published = new HashMap<>(config);
             published.put("connector.class", getClass().getName());
-            published.put("ledger.topic", LEDGER);
-            published.put("ledger.id", ledgerId);
             return Map.copyOf(published);
         }).toList();
     }
@@ -138,11 +152,16 @@ public final class LedgerRolloverFixture extends SourceConnector {
 
     private static FixedSlotAlphaBoundary.Evidence evidence(Manifest manifest) {
         var digests = Map.of("synthetic-artifact", "0".repeat(64));
-        var worker = FixedSlotAlphaBoundary.properties(SYNTHETIC_WORKER);
-        var seal = SealedAlphaProfileValidator.seal(new Pins("synthetic-profile", "synthetic-cluster", STREAM,
-                2, TOPIC, WITNESS, digests), worker, FixedSlotAlphaBoundary.properties(CONNECTOR));
-        return new FixedSlotAlphaBoundary.Evidence(seal,
-                new FixedSlotAlphaBoundary.WorkerLaunch(worker, worker, "3.9.1", "synthetic-cluster", digests),
+        var worker = FixedSlotAlphaBoundary.properties(worker());
+        var cluster = System.getenv("DDBKFCON_LIVE_CLUSTER");
+        // Pinned by the runner, not taken from the submitted config.
+        var ledger = new Ledger(LEDGER, System.getenv("DDBKFCON_LIVE_LEDGER_ID"));
+        var connector = new HashMap<>(CONNECTOR);
+        connector.put("ledger.id", ledger.ledgerId());
+        var seal = SealedAlphaProfileValidator.seal(new Pins("synthetic-profile", cluster, STREAM, 2, TOPIC, WITNESS,
+                digests, ledger), worker, FixedSlotAlphaBoundary.properties(connector));
+        return new FixedSlotAlphaBoundary.Evidence(seal, new FixedSlotAlphaBoundary.WorkerLaunch(worker, worker,
+                AppInfoParser.getVersion(), cluster, digests),
                 new VerifiedFresh(seal), manifest, new PublishedHead(manifest),
                 manifest.slots().stream().flatMap(slot -> slot.shards().stream()).collect(Collectors.toSet()));
     }
@@ -156,7 +175,7 @@ public final class LedgerRolloverFixture extends SourceConnector {
             int slot = Integer.parseInt(config.get("alpha.slot"));
             var assigned = LedgerSlot.assigned(config, slot, STREAM,
                     LedgerDeployment.read(client(), SETTINGS, properties.get("ledger.id"), TIMEOUT));
-            var manifest = LedgerSlot.manifest(config, DEPLOYMENT, slot, 2, assigned.keySet());
+            var manifest = LedgerSlot.manifest(config, deployment(), slot, 2, assigned.keySet());
             stored = StoredCheckpointReader.open(client(), WITNESS, assigned.keySet(), context.offsetStorageReader());
             // The worker's clock appears to have moved on while it was stopped.
             var clock = Files.exists(file("day-later")) ? Clock.offset(Clock.systemUTC(), Duration.ofHours(24)) : Clock.systemUTC();

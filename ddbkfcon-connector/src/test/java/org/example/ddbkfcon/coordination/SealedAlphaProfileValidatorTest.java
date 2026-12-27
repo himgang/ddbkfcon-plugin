@@ -49,6 +49,29 @@ public class SealedAlphaProfileValidatorTest {
     }
 
     @Test
+    public void ledgerSettingsMustMatchThePinnedLedger() {
+        var pins = new Pins("alpha-v1", "cluster-id", "stream-incarnation", 2, "data", "witness",
+                PINS.artifactDigests(), new Ledger("ledger", "ledger-1"));
+        var connector = with(with(CONNECTOR, p("ledger.topic", "ledger")), p("ledger.id", "ledger-1"));
+        var profile = seal(pins, WORKER, connector);
+        profile.validateConnector(connector);
+        for (var bad : List.of(CONNECTOR, replace(connector, p("ledger.id", "ledger-2")),
+                replace(connector, p("ledger.topic", "other")))) {
+            assertThrows(IllegalArgumentException.class, () -> seal(pins, WORKER, bad));
+            assertThrows(IllegalArgumentException.class, () -> profile.validateConnector(bad));
+        }
+        // Without a pinned ledger, naming one is an error rather than an ignored setting.
+        assertThrows(IllegalArgumentException.class, () -> seal(PINS, WORKER, connector));
+        for (var topic : List.of("data", "witness", "offsets")) {
+            var shared = new Pins("alpha-v1", "cluster-id", "stream-incarnation", 2, "data", "witness",
+                    PINS.artifactDigests(), new Ledger(topic, "ledger-1"));
+            assertThrows(IllegalArgumentException.class,
+                    () -> seal(shared, WORKER, replace(connector, p("ledger.topic", topic))));
+        }
+        assertThrows(IllegalArgumentException.class, () -> new Ledger("ledger", " "));
+    }
+
+    @Test
     public void rejectsWorkerDriftEvenWhenOtherEvidenceMatches() {
         var profile = seal(PINS, WORKER, CONNECTOR);
         for (var drift : List.of(p("config.providers", "file"), p("group.id", "wrong"),
