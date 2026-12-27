@@ -27,6 +27,7 @@ import org.example.ddbkfcon.ConnectSourceRecordFactory;
 import org.example.ddbkfcon.EventJson;
 import org.example.ddbkfcon.connector.StartingPositionVerifier.Baseline;
 import org.example.ddbkfcon.connector.StartingPositionVerifier.Cut;
+import org.example.ddbkfcon.connector.StartingPositionVerifier.Horizon;
 import org.example.ddbkfcon.connector.StartingPositionVerifier.Recovery;
 import org.example.ddbkfcon.connector.StartingPositionVerifier.StartPosition;
 import org.example.ddbkfcon.connector.StreamsFailureClassifier.Operation;
@@ -35,6 +36,7 @@ import org.example.ddbkfcon.coordination.CheckpointBatchBuilder;
 import org.example.ddbkfcon.coordination.CheckpointBatchBuilder.Limits;
 import org.example.ddbkfcon.coordination.CheckpointBatchBuilder.Output;
 import org.example.ddbkfcon.coordination.CheckpointReconciler.Checkpoint;
+import org.example.ddbkfcon.coordination.CheckpointReconciler.EmptyPrefix;
 import org.example.ddbkfcon.coordination.CheckpointReconciler.Kind;
 import org.example.ddbkfcon.coordination.CheckpointReconciler.Position;
 import org.example.ddbkfcon.coordination.CheckpointReconciler.Sequence;
@@ -228,11 +230,13 @@ final class SdkFixedSlotReader {
         // A null next iterator is the documented end of a closed shard, but only once its whole page is included.
         boolean exhausted = page.nextIterator() == null && outputs.size() == page.records().size();
         var predecessor = cut.position() instanceof Recovery recovery ? recovery.checkpoint() : null;
-        Position position = outputs.isEmpty() ? predecessor.position()
+        // Only a start at the horizon can end without any record; an exact baseline requires its record.
+        Position position = outputs.isEmpty() ? predecessor == null ? EmptyPrefix.INSTANCE : predecessor.position()
                 : new Sequence(page.records().get(outputs.size() - 1).dynamodb().sequenceNumber());
         var kind = exhausted ? Kind.SHARD_END : Kind.PROGRESS;
         // Deterministic for a given predecessor and prefix, so an uncommitted attempt replays identically.
-        var batchId = (exhausted ? "end-" : "progress-") + ((Sequence) position).exact();
+        var batchId = (exhausted ? "end-" : "progress-")
+                + (position instanceof Sequence sequence ? sequence.exact() : "empty");
         var records = CheckpointBatchBuilder.build(topic, witnessTopic, shard, batchId, generation,
                 predecessor == null ? CheckpointWireCodec.Initial.INSTANCE
                         : new CheckpointWireCodec.Linked(CheckpointRecoveryAdapter.toWire(predecessor)),
@@ -256,6 +260,7 @@ final class SdkFixedSlotReader {
         if (cut.position() instanceof Baseline baseline) {
             return ShardIteratorRequestFactory.startAtExactSequence(partition, baseline.inclusiveSequence());
         }
+        if (cut.position() == Horizon.INSTANCE) return ShardIteratorRequestFactory.startAtTrimHorizon(partition);
         if (cut.position() instanceof Recovery recovery && recovery.checkpoint().kind() == Kind.PROGRESS
                 && recovery.checkpoint().position() instanceof Sequence sequence) {
             return ShardIteratorRequestFactory.resumeAfter(partition, new SourcePositionCodec.Offset(sequence.exact()));

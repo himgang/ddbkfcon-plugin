@@ -15,11 +15,15 @@ import org.example.ddbkfcon.coordination.CheckpointReconciler.Shard;
 public final class StartingPositionVerifier {
     private StartingPositionVerifier() { }
 
-    public sealed interface StartPosition permits Baseline, Recovery { }
+    public sealed interface StartPosition permits Baseline, Horizon, Recovery { }
 
     /** Inclusive exact starting sequence. Evidence must cover disposition of all pre-boundary history.
      * A moving trim horizon, latest position, or timestamp is not an exact sequence boundary. */
     public record Baseline(String inclusiveSequence) implements StartPosition { }
+
+    /** Oldest record DynamoDB retains when the shard is first read, for a shard the ledger planned that way.
+     * It does not show that nothing was trimmed first; the retention evidence must cover that. */
+    public enum Horizon implements StartPosition { INSTANCE }
 
     /** Exclusive resume after the exact reconciled progress checkpoint, not just a matching sequence. */
     public record Recovery(Checkpoint checkpoint) implements StartPosition { }
@@ -43,6 +47,7 @@ public final class StartingPositionVerifier {
         return switch (requested.position()) {
             case Baseline baseline -> text(baseline.inclusiveSequence()) && decision.action() == Action.START
                     ? Action.START : Action.HALT;
+            case Horizon ignored -> decision.action() == Action.START ? Action.START : Action.HALT;
             case Recovery recovery -> decision.action() == Action.RESUME && decision.checkpoint().equals(recovery.checkpoint())
                     ? Action.RESUME : Action.HALT;
             case null -> Action.HALT;

@@ -291,12 +291,14 @@ topic.creation.enable=false
     committed(len(BATCHES))
     if attempts() != finished:
         raise AssertionError('A finished shard was read again')
-    restart = ('AT_SEQUENCE_NUMBER', 1) if precommit else ('AFTER_SEQUENCE_NUMBER', 2)
     for slot, instances in finished.items():
+        # The fixture starts slot 0 at an exact baseline and slot 1 at the trim horizon.
+        start = ('AT_SEQUENCE_NUMBER' if int(slot) == 0 else 'TRIM_HORIZON', 1)
+        restart = start if precommit else ('AFTER_SEQUENCE_NUMBER', 2)
         if len(instances) != 2 or any(('THROTTLED', 0) not in events for events in instances):
             raise AssertionError(f'Unexpected task incarnations for slot {slot}: {instances!r}')
         first, second = ([event for event in events if event[0] != 'THROTTLED'] for events in instances)
-        if first[0] != ('AT_SEQUENCE_NUMBER', 1) or second[0] != restart or second[-1] != ('AFTER_SEQUENCE_NUMBER', 4):
+        if first[0] != start or second[0] != restart or second[-1] != ('AFTER_SEQUENCE_NUMBER', 4):
             raise AssertionError(f'Unexpected resume position for slot {slot}: {instances!r}')
     print('PASS: live SDK reader recovered from its own stored offset and witness after a',
           'pre-commit' if precommit else 'post-commit', 'crash; exact records, witness chain, SHARD_END and offsets',

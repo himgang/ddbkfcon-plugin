@@ -32,6 +32,17 @@ public class StartingPositionVerifierTest {
     }
 
     @Test
+    public void horizonStartsOnlyAFreshShardAndIsNotInterchangeableWithABaseline() {
+        var horizon = new Cut(SHARD, "cut-1", StartingPositionVerifier.Horizon.INSTANCE);
+        var supplied = new BoundEvidence(horizon, retention(NOW.plusSeconds(60)), FRESH);
+        assertEquals(verify(horizon, NOW, ABSENT, Map.of(), supplied), Action.START);
+        assertEquals(verify(BASELINE, NOW, ABSENT, Map.of(), supplied), Action.HALT);
+        assertEquals(verify(horizon, NOW, new Reads(NonValue.ABSENT, NonValue.UNAVAILABLE), Map.of(), supplied),
+                Action.HALT);
+        assertEquals(verify(horizon, NOW.plusSeconds(61), ABSENT, Map.of(), supplied), Action.HALT);
+    }
+
+    @Test
     public void evidenceCannotBeReplayedAcrossCutShardOrIncarnation() {
         var supplied = new BoundEvidence(BASELINE, retention(NOW.plusSeconds(60)), FRESH);
         for (var other : new Cut[]{new Cut(SHARD, "cut-2", BASELINE.position()),

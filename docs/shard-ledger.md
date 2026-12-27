@@ -93,7 +93,8 @@ The ledger supplies the anchor; `CheckpointReconciler` still applies the ownersh
 - **Task restarts.** Publishing new shards through task configs restarts the connector's tasks, and shard turnover makes that frequent. Batching helps; the cost must be measured.
 - **Growth.** `FixedSlotOwnershipValidator` currently requires every past shard to stay in the manifest forever. A pruning rule is needed: for example, drop a FINISHED shard once all its children are FINISHED and DynamoDB no longer lists it.
 - **Trust.** Anyone who can write to the ledger topic can forge state. ACLs must limit it to the connector and the `init` command.
-- **Unknown parents.** At `init`, a listed shard may name a parent DynamoDB no longer lists; its records are already gone, which `TRIM_HORIZON` accepts. The same thing later means a shard was missed, and discovery must halt. The ledger types cannot tell these apart, so discovery has to.
+- **Unknown parents.** On the first discovery, a parent DynamoDB no longer lists is accepted as expired, because `TRIM_HORIZON` never promised its records. Later, the same thing means a shard was missed and the connector must halt. A parent counts as gone only when two complete listings lack it. That guards against one stale listing; it is not proof.
+- **Late first read.** A planned shard that waits too long can lose its oldest records before it is read, and `TRIM_HORIZON` then starts at the next one without an error. Only the retention bound can catch this.
 
 ## Not solved here
 
@@ -106,8 +107,9 @@ The ledger supplies the anchor; `CheckpointReconciler` still applies the ownersh
 1. **Done:** record format, transitions and recovery rules, with every row of the table tested.
 2. **Done:** ledger reader and fenced writer, and witness offsets from `StoredCheckpointReader`. `ShardLedgerProbe` tests stale, late and dead writers, open transactions and a recreated ledger topic on a real broker. Rewound offset and witness topics are covered only by unit tests of the recovery rules.
 3. **Done:** the `init` command and startup checks, tested on a real broker including a recreated witness topic. Replication and ACLs are not checked.
-4. `TRIM_HORIZON` starts in `StartingPositionVerifier` and `SdkFixedSlotReader`, which currently accept only an exact sequence. Then shard discovery and parent-before-child admission, tested live with the in-memory stream, including a rollover during a crash.
-5. Retention bound, then review before any AWS test.
+4. **Done:** `TRIM_HORIZON` starts, including shards that never held a record, and `ShardDiscovery`, which lists shards and plans new ones after their parents.
+5. A coordinator in the connector that joins these: record witnesses in the ledger, discover, commit plans, publish task configs, and stop when fenced or when history was missed. Test it live with the in-memory stream, including a rollover during a crash.
+6. Retention bound, then review before any AWS test.
 
 ## Open question
 

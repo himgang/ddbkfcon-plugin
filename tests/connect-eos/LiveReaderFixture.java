@@ -172,7 +172,8 @@ public final class LiveReaderFixture extends SourceConnector {
                 if (reads.witness() == CheckpointRecoveryAdapter.NonValue.ABSENT) {
                     // Freshness is a fixture assertion, not something this observation establishes.
                     anchor = new CheckpointReconciler.Fresh(shard);
-                    position = new Baseline(sequence(slot, 1));
+                    // One slot covers each kind of start.
+                    position = slot == 0 ? new Baseline(sequence(slot, 1)) : StartingPositionVerifier.Horizon.INSTANCE;
                 } else {
                     var decoded = CheckpointRecoveryAdapter.witness(reads.witness(), shard);
                     if (decoded == null) throw new ConnectException("No usable committed witness: " + reads);
@@ -209,7 +210,8 @@ public final class LiveReaderFixture extends SourceConnector {
                 throw ResourceNotFoundException.builder().statusCode(400).build();
             }
             int index = 1;
-            while (index <= RECORDS && !sequence(slot, index).equals(request.sequenceNumber())) index++;
+            while (request.shardIteratorType() != ShardIteratorType.TRIM_HORIZON && index <= RECORDS
+                    && !sequence(slot, index).equals(request.sequenceNumber())) index++;
             if (index > RECORDS) throw TrimmedDataAccessException.builder().statusCode(400).build();
             event(request.shardIteratorTypeAsString() + " " + index);
             if (request.shardIteratorType() == ShardIteratorType.AFTER_SEQUENCE_NUMBER) index++;
