@@ -45,7 +45,7 @@ They are built into the plugin directory with the plugin, and also refuse tables
 
 The table needs a string partition key named `id`, no sort key, and a stream with new and old images. A missing change stays at exit 3 if it is the last one for its key, so treat exit 3 as a loss if it lasts after the writer stops.
 
-`CONNECT_AWS_REHEARSAL_ONLY` runs the plugin and these tools against `scripts/fake_dynamodb.py`, a loopback stand-in. It proves the plan and the tools, not how AWS behaves.
+`CONNECT_AWS_REHEARSAL_ONLY` runs the plugin and these tools against `scripts/fake_dynamodb.py`, a loopback stand-in. It proves the plan and the tools, not how AWS behaves. `CONNECT_EMULATOR_ONLY=localstack` or `dynamodb-local` runs them against an emulator instead; see [the emulator rehearsal](../tests/connect-eos/emulators.md).
 
 ## AWS access
 

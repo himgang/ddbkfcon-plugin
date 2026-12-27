@@ -1,11 +1,15 @@
-"""Rehearse the AWS test offline: the real supervised plugin, AWS SDK clients and test tools against a loopback
-stand-in for DynamoDB, with lost replies, throttling, a shard split and a worker crash."""
+"""Rehearse the AWS test offline: the real supervised plugin, AWS SDK clients and test tools against a local DynamoDB.
+
+The stand-in adds lost replies, throttling and a shard split. An emulator has none of those, but it was not written
+from this project's assumptions."""
+import json
 import os
 from pathlib import Path
 import signal
 import subprocess
 import time
 from urllib.error import URLError
+from urllib.request import Request, urlopen
 
 from build_supervised_plugin import CLASS, build
 from connect_eos_env import worker_environment
@@ -15,15 +19,49 @@ from connect_eos_supervised import STREAM
 from fake_dynamodb import Table, serve
 
 
-def exercise(root, kafka, work, broker, cluster, spawn, run, exited, broker_process):
+def create_table(endpoint):
+    """Create the test table on an emulator and return its stream ARN."""
+    def call(operation, **body):
+        # Emulators read the region from the credential scope and do not verify the signature.
+        return json.load(urlopen(Request(endpoint, json.dumps(body).encode(), {
+            'Content-Type': 'application/x-amz-json-1.0', 'X-Amz-Target': 'DynamoDB_20120810.' + operation,
+            'X-Amz-Date': '20260101T000000Z',
+            'Authorization': 'AWS4-HMAC-SHA256 Credential=fake/20260101/us-east-1/dynamodb/aws4_request, '
+                             'SignedHeaders=host, Signature=0'}), timeout=60))
+
+    name = 'ddbkfcon-test-local'
+    deadline = time.monotonic() + 90
+    while True:
+        try:
+            call('ListTables')
+            break
+        except (URLError, ConnectionError, TimeoutError):
+            if time.monotonic() > deadline:
+                raise
+            time.sleep(1)
+    call('CreateTable', TableName=name, BillingMode='PAY_PER_REQUEST',
+         AttributeDefinitions=[{'AttributeName': 'id', 'AttributeType': 'S'}],
+         KeySchema=[{'AttributeName': 'id', 'KeyType': 'HASH'}],
+         StreamSpecification={'StreamEnabled': True, 'StreamViewType': 'NEW_AND_OLD_IMAGES'})
+    while (table := call('DescribeTable', TableName=name)['Table'])['TableStatus'] != 'ACTIVE':
+        time.sleep(.5)
+    return table['LatestStreamArn']
+
+
+def exercise(root, kafka, work, broker, cluster, spawn, run, exited, broker_process, *, emulator=None):
     work = Path(work).resolve()
     bootstrap = f'127.0.0.1:{broker}'
     plugins = work / 'plugins'
     build(root, kafka, plugins / NAME, sources=[Path(root) / 'tests/connect-eos/RepeatLast.java'], run=run)
-    config = {**CONFIG, 'connector.class': CLASS, 'stream.arn': STREAM}
+    table = None
+    if emulator:
+        endpoint, stream = f'http://127.0.0.1:{emulator}', create_table(f'http://127.0.0.1:{emulator}')
+        print('STREAM: ' + stream, flush=True)
+    else:
+        table, stream = Table(STREAM), STREAM
+        endpoint = serve(table)
+    config = {**CONFIG, 'connector.class': CLASS, 'stream.arn': stream}
     deployed = deploy(kafka, work, bootstrap, cluster, plugins, config, run)
-    table = Table(STREAM)
-    endpoint = serve(table)
     env = {**worker_environment(os.environ), 'AWS_ACCESS_KEY_ID': 'fake', 'AWS_SECRET_ACCESS_KEY': 'fake',
            'AWS_ENDPOINT_URL': endpoint}
     log = work / 'worker.log'
@@ -60,8 +98,8 @@ def exercise(root, kafka, work, broker, cluster, spawn, run, exited, broker_proc
         print('\n'.join(log.read_text().splitlines()[-60:]), flush=True)
         raise AssertionError(f'Timed out waiting for {label}: {last!r}')
 
-    expect(1, tool('TestWriter', STREAM.replace('ddbkfcon-test-', 'orders-'), work / 'refused', 1, 1, 1), 'ddbkfcon-test-')
-    if table.writes or table.reads:
+    expect(1, tool('TestWriter', stream.replace('ddbkfcon-test-', 'orders-'), work / 'refused', 1, 1, 1), 'ddbkfcon-test-')
+    if table and (table.writes or table.reads):
         raise AssertionError('A tool contacted a table it must refuse')
 
     worker = start()
@@ -70,10 +108,10 @@ def exercise(root, kafka, work, broker, cluster, spawn, run, exited, broker_proc
     journal = work / 'journal'
     writer_log = work / 'writer.log'
     with writer_log.open('w') as output:
-        writer = subprocess.Popen([*command, 'org.example.ddbkfcon.connector.TestWriter', STREAM, str(journal), '6', '15', '45'],
+        writer = subprocess.Popen([*command, 'org.example.ddbkfcon.connector.TestWriter', stream, str(journal), '6', '15', '45'],
                                   env=env, stdout=output, stderr=subprocess.STDOUT)
-    wait(lambda: table.writes > 150, 'the first writes')
-    children = table.split(table.roots[0])
+    wait(lambda: journal.exists() and len(journal.read_text().splitlines()) > 150, 'the first writes')
+    children = table.split(table.roots[0]) if table else []
 
     def output_check():
         return tool('OutputCheck', deployed.properties, work / 'connector.properties', journal)
@@ -101,27 +139,33 @@ def exercise(root, kafka, work, broker, cluster, spawn, run, exited, broker_proc
 
     result = wait(complete, 'every confirmed change in Kafka', 180)
     expect(0, result, 'COMPLETE')
-    if not all(table.faults.values()) or not all(table.shards[child]['records'] for child in children):
+    if table and (not all(table.faults.values()) or not all(table.shards[child]['records'] for child in children)):
         raise AssertionError(f'The rehearsal did not exercise every case: {table.faults!r}')
-    print(f'FAULTS: {table.faults}', flush=True)
+    if table:
+        print(f'FAULTS: {table.faults}', flush=True)
     status = request(f'/connectors/{NAME}/status')
     if any(row['state'] != 'RUNNING' for row in (status['connector'], *status['tasks'])):
         raise AssertionError(f'Unhealthy connector: {status!r}')
-    expect(0, tool('StreamCheck', STREAM, 'read'), 'PASS')
-    expect(0, tool('StreamCheck', STREAM, 'watch', 0), children[0])
+    expect(0, tool('StreamCheck', stream, 'read'), 'PASS')
+    expect(0, tool('StreamCheck', stream, 'watch', 0), children[0] if children else ' new shardId-')
 
     # The checkers must notice errors, not only accept good runs.
     lines = journal.read_text().splitlines()
     claimed = work / 'claimed'
     claimed.write_text('\n'.join([*lines, f"0 {sum(line.startswith('0 ') for line in lines) + 1}"]) + '\n')
     expect(3, tool('OutputCheck', deployed.properties, work / 'connector.properties', claimed), 'INCOMPLETE: 1 ')
-    records = table.shards[children[0]]['records']
-    middle = len(records) // 2
-    dropped = records.pop(middle)
-    expect(1, tool('StreamCheck', STREAM, 'read'), 'FAILED: changes of')
-    records.insert(middle + 1, dropped)
-    expect(1, tool('StreamCheck', STREAM, 'read'), 'FAILED: sequence numbers do not increase')
+    if table:
+        records = table.shards[children[0]]['records']
+        middle = len(records) // 2
+        dropped = records.pop(middle)
+        expect(1, tool('StreamCheck', STREAM, 'read'), 'FAILED: changes of')
+        records.insert(middle + 1, dropped)
+        expect(1, tool('StreamCheck', STREAM, 'read'), 'FAILED: sequence numbers do not increase')
     run(['timeout', '-k', '5s', '60s', *command, 'org.example.ddbkfcon.connector.RepeatLast', bootstrap, TOPIC])
     expect(1, output_check(), 'FAILED: duplicated or reordered')
-    print('PASS: the AWS test plan ran offline: every change reached Kafka once and in order through a split and a crash, '
-          'and the checkers caught loss, reordering and a duplicate', flush=True)
+    if table:
+        print('PASS: the AWS test plan ran offline: every change reached Kafka once and in order through a split and a '
+              'crash, and the checkers caught loss, reordering and a duplicate', flush=True)
+    else:
+        print('PASS: every change to an emulated table reached Kafka once and in order through a worker crash',
+              flush=True)

@@ -188,9 +188,10 @@ auto.create.topics.enable=false
             from connect_eos_supervised import exercise
             exercise(root, kafka, work, broker, cluster, spawn, run, exited, child)
             raise SystemExit(0)
-        if os.environ.get('CONNECT_AWS_REHEARSAL_ONLY') == '1':
+        emulator = os.environ.get('CONNECT_EMULATOR_PORT')
+        if emulator or os.environ.get('CONNECT_AWS_REHEARSAL_ONLY') == '1':
             from connect_eos_rehearsal import exercise
-            exercise(root, kafka, work, broker, cluster, spawn, run, exited, child)
+            exercise(root, kafka, work, broker, cluster, spawn, run, exited, child, emulator=emulator)
             raise SystemExit(0)
         rollover = os.environ.get('CONNECT_LEDGER_ROLLOVER_ONLY') == '1'
         frozen = os.environ.get('CONNECT_LEDGER_FROZEN_WORKER_ONLY') == '1'
