@@ -1,0 +1,133 @@
+/*
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     https://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package org.example.ddbkfcon.coordination;
+
+import static org.example.ddbkfcon.coordination.CheckpointWireCodec.*;
+
+import org.example.ddbkfcon.coordination.ShardLedger.Binding;
+import org.example.ddbkfcon.coordination.ShardLedger.Entry;
+import org.example.ddbkfcon.coordination.ShardLedger.ExactSequence;
+import org.example.ddbkfcon.coordination.ShardLedger.Init;
+import org.example.ddbkfcon.coordination.ShardLedger.Mark;
+import org.example.ddbkfcon.coordination.ShardLedger.Start;
+import org.example.ddbkfcon.coordination.ShardLedger.Status;
+import org.example.ddbkfcon.coordination.ShardLedger.TrimHorizon;
+
+/** V1 ledger records, using the string and checkpoint framing of {@link CheckpointWireCodec}. Shard entries
+ * are keyed by {@link CheckpointWireCodec#encodeKey}. */
+public final class ShardLedgerCodec {
+    private static final int INIT = 0x49;
+    private static final int ENTRY = 0x4C;
+    private static final int MAX_BYTES = 64 * 1024;
+
+    private ShardLedgerCodec() { }
+
+    /** One byte, so it cannot equal a shard key, which holds two length-prefixed strings. */
+    public static byte[] initKey() {
+        return new byte[]{INIT};
+    }
+
+    /** V1: type, version, ledger ID, cluster ID, connector, stream, slot count, then the offset, witness and
+     * ledger topic IDs. */
+    public static byte[] encodeInit(Init init) {
+        return write(out -> {
+            var binding = init.binding();
+            out.writeByte(INIT);
+            out.writeByte(VERSION);
+            writeText(out, init.ledgerId());
+            writeText(out, binding.kafkaClusterId());
+            writeText(out, binding.connector());
+            writeText(out, binding.streamIncarnation());
+            out.writeInt(binding.slotCount());
+            writeText(out, binding.offsetTopicId());
+            writeText(out, binding.witnessTopicId());
+            writeText(out, binding.ledgerTopicId());
+        });
+    }
+
+    public static Init decodeInit(byte[] bytes) {
+        return read(bytes, MAX_BYTES, in -> {
+            require(in.get() == INIT, "not an init record");
+            require(in.get() == VERSION, "unsupported init version");
+            return new Init(readText(in), new Binding(readText(in), readText(in), readText(in), in.getInt(),
+                    readText(in), readText(in), readText(in)));
+        });
+    }
+
+    /** V1: type, version, shard, slot, parent tag and optional ID, start tag and optional sequence,
+     * generation, status, then for started and finished entries the mark's partition, offset and checkpoint. */
+    public static byte[] encodeEntry(Entry entry) {
+        return write(out -> {
+            out.writeByte(ENTRY);
+            out.writeByte(VERSION);
+            writeShard(out, entry.shard());
+            out.writeInt(entry.slot());
+            out.writeByte(entry.parentShardId() == null ? 1 : 2);
+            if (entry.parentShardId() != null) writeText(out, entry.parentShardId());
+            if (entry.start() instanceof ExactSequence exact) {
+                out.writeByte(2);
+                writeText(out, exact.sequence());
+            } else {
+                out.writeByte(1);
+            }
+            out.writeLong(entry.generation());
+            out.writeByte(switch (entry.status()) {
+                case PLANNED -> 1;
+                case STARTED -> 2;
+                case FINISHED -> 3;
+            });
+            if (entry.mark() != null) {
+                out.writeInt(entry.mark().partition());
+                out.writeLong(entry.mark().offset());
+                writeCheckpoint(out, entry.mark().checkpoint());
+            }
+        });
+    }
+
+    /** Decodes a ledger record whose shard is not known in advance; the key must name the same shard. */
+    static Entry decodeRecord(byte[] key, byte[] value) {
+        require(key != null, "ledger record has no key");
+        return decodeEntry(value, read(key, MAX_BYTES, in -> new Shard(readText(in), readText(in))));
+    }
+
+    public static Entry decodeEntry(byte[] bytes, Shard expectedShard) {
+        return read(bytes, MAX_BYTES, in -> {
+            require(in.get() == ENTRY, "not a ledger entry");
+            require(in.get() == VERSION, "unsupported ledger entry version");
+            var shard = new Shard(readText(in), readText(in));
+            require(shard.equals(expectedShard), "wrong stream or shard");
+            int slot = in.getInt();
+            String parent = switch (in.get()) {
+                case 1 -> null;
+                case 2 -> readText(in);
+                default -> throw new IllegalArgumentException("invalid parent tag");
+            };
+            Start start = switch (in.get()) {
+                case 1 -> TrimHorizon.INSTANCE;
+                case 2 -> new ExactSequence(readText(in));
+                default -> throw new IllegalArgumentException("invalid start tag");
+            };
+            long generation = in.getLong();
+            var status = switch (in.get()) {
+                case 1 -> Status.PLANNED;
+                case 2 -> Status.STARTED;
+                case 3 -> Status.FINISHED;
+                default -> throw new IllegalArgumentException("invalid ledger status");
+            };
+            var mark = status == Status.PLANNED ? null
+                    : new Mark(in.getInt(), in.getLong(), readCheckpoint(in, expectedShard));
+            return new Entry(shard, slot, parent, start, generation, status, mark);
+        });
+    }
+}

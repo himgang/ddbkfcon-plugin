@@ -1,0 +1,171 @@
+/*
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     https://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package org.example.ddbkfcon.coordination;
+
+import static org.example.ddbkfcon.coordination.CheckpointWireCodec.require;
+
+import java.util.Map;
+import org.example.ddbkfcon.coordination.CheckpointReconciler.Action;
+import org.example.ddbkfcon.coordination.CheckpointReconciler.Anchor;
+import org.example.ddbkfcon.coordination.CheckpointReconciler.Fresh;
+import org.example.ddbkfcon.coordination.CheckpointReconciler.Head;
+import org.example.ddbkfcon.coordination.CheckpointRecoveryAdapter.NonValue;
+import org.example.ddbkfcon.coordination.CheckpointRecoveryAdapter.Reads;
+import org.example.ddbkfcon.coordination.CheckpointWireCodec.Checkpoint;
+import org.example.ddbkfcon.coordination.CheckpointWireCodec.Kind;
+import org.example.ddbkfcon.coordination.CheckpointWireCodec.Shard;
+
+/** Record types, transitions and recovery rules for the shard ledger. Pure: no Kafka access, and nothing
+ * here establishes that a supplied record is the current one or that its writer was fenced.
+ *
+ * <p>The ledger exists because absent offsets and witnesses look the same for a new shard and for lost
+ * state. A shard may start only from a PLANNED entry, and a ledger is valid only with its operator-written
+ * {@link Init} record. */
+public final class ShardLedger {
+    private ShardLedger() { }
+
+    /** What the ledger was created for. Topic IDs distinguish a recreated topic from the original. */
+    public record Binding(String kafkaClusterId, String connector, String streamIncarnation, int slotCount,
+                          String offsetTopicId, String witnessTopicId, String ledgerTopicId) {
+        public Binding {
+            require(slotCount >= 2, "at least two slots are required");
+        }
+    }
+
+    /** Written once by an operator command, never by the connector. The connector config repeats the ID. */
+    public record Init(String ledgerId, Binding binding) {
+        public Init {
+            require(ledgerId != null && !ledgerId.isBlank() && binding != null, "incomplete init record");
+        }
+    }
+
+    public sealed interface Start permits TrimHorizon, ExactSequence { }
+    /** Everything DynamoDB still retains when the shard is first read. Older changes are not covered. */
+    public enum TrimHorizon implements Start { INSTANCE }
+    /** Inclusive. */
+    public record ExactSequence(String sequence) implements Start { }
+
+    public enum Status { PLANNED, STARTED, FINISHED }
+
+    /** A committed witness the connector has seen, and where. */
+    public record Mark(int partition, long offset, Checkpoint checkpoint) {
+        public Mark {
+            require(partition >= 0 && offset >= 0 && checkpoint != null, "invalid mark");
+        }
+    }
+
+    /** One shard. The parent is null when it has none that must be read first. The mark is null exactly
+     * while PLANNED. */
+    public record Entry(Shard shard, int slot, String parentShardId, Start start, long generation,
+                        Status status, Mark mark) {
+        public Entry {
+            require(shard != null && slot >= 0 && start != null && generation >= 0 && status != null,
+                    "incomplete ledger entry");
+            require(!shard.shardId().equals(parentShardId), "shard is its own parent");
+            require((status == Status.PLANNED) == (mark == null), "mark does not match status");
+            if (mark != null) {
+                require(mark.checkpoint().shard().equals(shard)
+                        && mark.checkpoint().assignmentGeneration() >= generation
+                        && (status == Status.FINISHED) == (mark.checkpoint().kind() == Kind.SHARD_END),
+                        "mark does not belong to this entry");
+            }
+        }
+    }
+
+    /** Throws unless the ledger was initialized for exactly this deployment. A missing record is an
+     * error, not a first start: only the operator command creates one. */
+    public static void admit(Init init, String configuredLedgerId, Binding actual) {
+        require(init != null, "ledger has no init record; run init only for an intended first start");
+        require(init.ledgerId().equals(configuredLedgerId), "connector is configured for a different ledger");
+        var expected = init.binding();
+        require(actual != null && expected.kafkaClusterId().equals(actual.kafkaClusterId()), "Kafka cluster changed");
+        require(expected.connector().equals(actual.connector()), "connector name changed");
+        require(expected.streamIncarnation().equals(actual.streamIncarnation()), "DynamoDB stream changed");
+        require(expected.slotCount() == actual.slotCount(), "slot count changed");
+        require(expected.offsetTopicId().equals(actual.offsetTopicId()), "offset topic was recreated");
+        require(expected.witnessTopicId().equals(actual.witnessTopicId()), "witness topic was recreated");
+        require(expected.ledgerTopicId().equals(actual.ledgerTopicId()), "ledger topic was recreated");
+    }
+
+    /** A new PLANNED entry. A parent must already be FINISHED. Entries never move or restart. */
+    public static Entry plan(Init init, Map<Shard, Entry> current, Shard shard, int slot, String parentShardId,
+                             Start start, long generation) {
+        require(init != null && shard != null
+                && init.binding().streamIncarnation().equals(shard.streamIncarnation()), "shard is from another stream");
+        require(slot < init.binding().slotCount(), "slot outside the fixed range");
+        require(!current.containsKey(shard), "shard is already planned");
+        if (parentShardId != null) {
+            var parent = current.get(new Shard(shard.streamIncarnation(), parentShardId));
+            require(parent != null && parent.status() == Status.FINISHED, "parent shard is not finished");
+        }
+        return new Entry(shard, slot, parentShardId, start, generation, Status.PLANNED, null);
+    }
+
+    /** Records a later committed witness: STARTED for progress, FINISHED for the shard's end. */
+    public static Entry advance(Entry entry, Mark seen) {
+        if (seen.equals(entry.mark())) return entry;
+        require(entry.status() != Status.FINISHED, "shard is already finished");
+        if (entry.mark() != null) {
+            require(seen.partition() == entry.mark().partition() && seen.offset() > entry.mark().offset()
+                    && !seen.checkpoint().equals(entry.mark().checkpoint()), "mark does not move forward");
+        }
+        return new Entry(entry.shard(), entry.slot(), entry.parentShardId(), entry.start(), entry.generation(),
+                seen.checkpoint().kind() == Kind.SHARD_END ? Status.FINISHED : Status.STARTED, seen);
+    }
+
+    /** Where the observed witness sits in the witness topic. */
+    public record WitnessOffset(int partition, long offset) { }
+
+    /** The anchor is null exactly when halting. It is input for {@link CheckpointRecoveryAdapter#recover},
+     * which still applies the ownership, visibility, lineage and retention checks. */
+    public record Outcome(Action action, Anchor anchor, String reason) { }
+
+    /** Compares one ledger entry with the stored offset and witness. The position is null when no witness
+     * was observed. A rewind that stops at or after the mark is not detectable here. */
+    public static Outcome decide(Shard shard, Entry entry, Reads reads, WitnessOffset position) {
+        if (entry == null) return halt("shard is not in the ledger");
+        if (!entry.shard().equals(shard)) return halt("ledger entry is for another shard");
+        var model = new CheckpointReconciler.Shard(shard.streamIncarnation(), shard.shardId());
+        if (reads.offset() == NonValue.ABSENT && reads.witness() == NonValue.ABSENT) {
+            return entry.status() == Status.PLANNED
+                    ? new Outcome(Action.START, new Fresh(model), "planned shard with no stored state")
+                    : halt("stored state was lost");
+        }
+        var offset = CheckpointRecoveryAdapter.checkpoint(reads.offset(), shard);
+        var witness = CheckpointRecoveryAdapter.witness(reads.witness(), model);
+        if (offset == null || witness == null || position == null) {
+            return halt("stored offset or witness is missing, unavailable or invalid");
+        }
+        var checkpoint = CheckpointRecoveryAdapter.toWire(witness.checkpoint());
+        if (!checkpoint.equals(offset)) return halt("stored offset and witness disagree");
+        if (checkpoint.assignmentGeneration() < entry.generation()) return halt("stored state predates the plan");
+        var mark = entry.mark();
+        if (mark != null) {
+            if (position.partition() != mark.partition()) return halt("witness moved to another partition");
+            if (position.offset() < mark.offset()) return halt("stored state was rewound");
+            if ((position.offset() == mark.offset()) != checkpoint.equals(mark.checkpoint())) {
+                return halt("witness history was rewritten");
+            }
+            if (entry.status() == Status.FINISHED && position.offset() != mark.offset()) {
+                return halt("finished shard has later state");
+            }
+        }
+        return new Outcome(checkpoint.kind() == Kind.SHARD_END ? Action.COMPLETE : Action.RESUME, new Head(witness),
+                "stored state agrees with the ledger");
+    }
+
+    private static Outcome halt(String reason) {
+        return new Outcome(Action.HALT, null, reason);
+    }
+}

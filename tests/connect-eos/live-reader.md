@@ -15,7 +15,7 @@ Each shard has five records in pages of two and ends with a null iterator. Every
 
 Every poll rebuilds the recovery cut from Kafka: Connect's stored offset and the shard's `read_committed` witness chain. The production `StoredCheckpointReader` makes both observations and the production recovery decision must accept the pair. The runner compares output, witnesses, backing offsets and REST offsets with an independent v1 wire oracle, and checks that a finished shard is not read again. Workers use `ByteArrayConverter` for keys and values.
 
-Before the post-commit case starts its worker, `StoredCheckpointProbe` runs that reader against real transactions. Another producer's open transaction hides a committed witness from `read_committed` consumers; the reader must report it as unavailable, leave unrelated shards readable, and ignore an aborted successor.
+Before the post-commit case starts its worker, `StoredCheckpointProbe` runs that reader against real transactions. Another producer's open transaction hides a committed witness from `read_committed` consumers; the reader must report it as unavailable, leave unrelated shards readable, and ignore an aborted successor. `ShardLedgerProbe` then checks the [shard ledger](../../docs/shard-ledger.md) writer: a stale, late or dead writer cannot overwrite newer entries. It also runs the `init` command and the startup checks.
 
 ## Limits
 
