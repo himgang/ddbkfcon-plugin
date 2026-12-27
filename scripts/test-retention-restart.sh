@@ -20,6 +20,9 @@ case "${1:-unshare}:$#" in
     : "${RETENTION_DOCKER_IMAGE:?Set to a local image with Python 3, Bash and coreutils}"
     JAVA_HOME=$(realpath -e "$JAVA_HOME")
     [[ -x $JAVA_HOME/bin/java && $(id -u) != 0 ]]
+    # Docker rejects a limit above the host CPU count.
+    cpus=$(nproc)
+    (( cpus <= 4 )) || cpus=4
     image=$(docker image inspect --format '{{.Id}}' "$RETENTION_DOCKER_IMAGE")
     name="retention-it-$(cat /proc/sys/kernel/random/uuid)"
     cleanup() {
@@ -33,14 +36,14 @@ case "${1:-unshare}:$#" in
     trap 'exit 129' HUP
     timeout --kill-after=20s 8m docker run --pull never --rm --name "$name" --init \
       --network none --ipc private --cap-drop ALL --security-opt no-new-privileges \
-      --read-only --user "$(id -u):$(id -g)" --cpus 4 --pids-limit 512 \
+      --read-only --user "$(id -u):$(id -g)" --cpus "$cpus" --pids-limit 512 \
       --tmpfs /tmp:rw,nosuid,nodev,size=1g,mode=1777 \
       --mount "type=bind,src=$root,dst=$root,readonly,bind-recursive=disabled" \
       --mount "type=bind,src=$JAVA_HOME,dst=$JAVA_HOME,readonly,bind-recursive=disabled" \
       --mount "type=bind,src=$KAFKA_HOME,dst=$KAFKA_HOME,readonly,bind-recursive=disabled" \
       --env "JAVA_HOME=$JAVA_HOME" --env "KAFKA_HOME=$KAFKA_HOME" --env HOME=/tmp \
       --env "PATH=$JAVA_HOME/bin:/usr/local/bin:/usr/bin:/bin" --env TMPDIR=/tmp \
-      --env JAVA_TOOL_OPTIONS=-XX:ActiveProcessorCount=4 --env PYTHONUNBUFFERED=1 \
+      --env "JAVA_TOOL_OPTIONS=-XX:ActiveProcessorCount=$cpus" --env PYTHONUNBUFFERED=1 \
       --env RETENTION_IT_MODE=container --env "OFFSET_IT_OUTSIDE_NETNS=$OFFSET_IT_OUTSIDE_NETNS" \
       --entrypoint python3 "$image" -B "$root/scripts/test-retention-restart.py"
     ;;

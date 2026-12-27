@@ -21,6 +21,9 @@ case "$mode" in
     CONNECT_EOS_M2=$(realpath -e "$CONNECT_EOS_M2")
     [[ -d $CONNECT_EOS_M2 && -x $JAVA_HOME/bin/java && -x $KAFKA_HOME/bin/kafka-storage.sh ]]
     [[ $(id -u) != 0 ]] || { echo 'Run as a non-root host user' >&2; exit 1; }
+    # Docker rejects a limit above the host CPU count.
+    cpus=$(nproc)
+    (( cpus <= 4 )) || cpus=4
     image=$(docker image inspect --format '{{.Id}}' "$CONNECT_EOS_DOCKER_IMAGE")
     maven_repo=(-Dmaven.repo.local="$CONNECT_EOS_M2")
     ;;
@@ -51,7 +54,7 @@ if [[ $mode == --docker ]]; then
   trap 'exit 129' HUP
   docker create --pull never --rm --name "$name" --init --network none --ipc private \
     --cap-drop ALL --security-opt no-new-privileges --read-only --user "$(id -u):$(id -g)" \
-    --tmpfs /tmp:rw,nosuid,nodev,size=1g,mode=1777 --cpus 4 --pids-limit 512 \
+    --tmpfs /tmp:rw,nosuid,nodev,size=1g,mode=1777 --cpus "$cpus" --pids-limit 512 \
     --mount "type=bind,src=$root,dst=$root,readonly,bind-recursive=disabled" \
     --mount "type=bind,src=$JAVA_HOME,dst=$JAVA_HOME,readonly,bind-recursive=disabled" \
     --mount "type=bind,src=$KAFKA_HOME,dst=$KAFKA_HOME,readonly,bind-recursive=disabled" \
@@ -59,7 +62,7 @@ if [[ $mode == --docker ]]; then
     --env "JAVA_HOME=$JAVA_HOME" --env "KAFKA_HOME=$KAFKA_HOME" --env HOME=/tmp \
     --env "PATH=$JAVA_HOME/bin:/usr/local/bin:/usr/bin:/bin" \
     --env TMPDIR=/tmp --env PYTHONDONTWRITEBYTECODE=1 --env PYTHONUNBUFFERED=1 \
-    --env JAVA_TOOL_OPTIONS=-XX:ActiveProcessorCount=4 \
+    --env "JAVA_TOOL_OPTIONS=-XX:ActiveProcessorCount=$cpus" \
     --env CONNECT_EOS_ISOLATION=container --env "OFFSET_IT_OUTSIDE_NETNS=$outside" \
     --env CONNECT_REAL_FIXED_SLOT_ONLY --env CONNECT_REAL_FIXED_SLOT_RESTART_ONLY --env CONNECT_REAL_FIXED_SLOT_CHECKPOINT_ONLY \
     --env CONNECT_REAL_FIXED_SLOT_CRASH_ONLY --env CONNECT_REAL_FIXED_SLOT_PRECOMMIT_CRASH_ONLY \
