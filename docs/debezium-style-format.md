@@ -39,7 +39,8 @@ and value as UTF-8 JSON bytes (`EventJson`, fields in the order below) with the
 versioned `checkpoint` source offset, because binary witnesses share the
 connector's converters. A profile for this path must pin
 `org.apache.kafka.connect.converters.ByteArrayConverter` for keys and values;
-`JsonConverter` would base64-encode the bytes. No live worker has exercised it.
+`JsonConverter` would base64-encode the bytes. Only the synthetic
+[live reader fixture](../tests/connect-eos/live-reader.md) exercises it in a worker.
 
 ## Contract
 
