@@ -108,6 +108,19 @@ def stage(root, kafka, work, run):
     return plugin.parent
 
 
+def probe_transactions(root, kafka, work, bootstrap, plugin, run):
+    """Real broker transactions against the production stored-checkpoint reader, before any worker starts."""
+    classes = work / 'probe-classes'
+    classes.mkdir()
+    classpath = f'{kafka}/libs/*:{plugin}/*'
+    package = 'org.example.ddbkfcon.coordination.StoredCheckpointProbe'
+    run(['timeout', '-k', '5s', '30s', kafka + '/bin/kafka-topics.sh', '--bootstrap-server', bootstrap, '--create',
+         '--topic', 'probe-witness', '--partitions', '1', '--replication-factor', '1'])
+    run(['timeout', '-k', '5s', '60s', 'javac', '-cp', classpath, '-d', str(classes),
+         str(Path(root) / 'tests/connect-eos/StoredCheckpointProbe.java')])
+    run(['timeout', '-k', '5s', '60s', 'java', '-cp', f'{classes}:{classpath}', package, bootstrap, 'probe-witness'])
+
+
 def exercise(root, kafka, work, broker, cluster, spawn, run, exited, broker_process, *, precommit=False):
     work = Path(work).resolve()
     bootstrap = f'127.0.0.1:{broker}'
@@ -118,6 +131,8 @@ def exercise(root, kafka, work, broker, cluster, spawn, run, exited, broker_proc
         run(['timeout', '-k', '5s', '30s', kafka + '/bin/kafka-topics.sh', '--bootstrap-server', bootstrap,
              '--create', '--topic', topic, '--partitions', '1', '--replication-factor', '1',
              *(arg for option in options for arg in ('--config', option))])
+    if not precommit:
+        probe_transactions(root, kafka, work, bootstrap, plugins / NAME, run)
     data_gate, commit_gate, events = work / 'data-gate', work / 'commit-gate', work / 'events'
     env = {k: v for k, v in worker_environment(os.environ).items() if not k.startswith('DDBKFCON_')}
     env |= {'DDBKFCON_LIVE_BOOTSTRAP': bootstrap, 'DDBKFCON_LIVE_DATA_GATE': str(data_gate),
