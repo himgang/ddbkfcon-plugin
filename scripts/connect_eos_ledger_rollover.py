@@ -95,7 +95,9 @@ offset.storage.partitions=1
 status.storage.partitions=1
 key.converter=org.apache.kafka.connect.converters.ByteArrayConverter
 value.converter=org.apache.kafka.connect.converters.ByteArrayConverter
+header.converter=org.apache.kafka.connect.storage.SimpleHeaderConverter
 exactly.once.source.support=enabled
+config.providers=
 listeners=http://127.0.0.1:{port}
 rest.advertised.host.name=127.0.0.1
 plugin.path={plugins}
@@ -117,7 +119,8 @@ topic.creation.enable=false
         if line.startswith('ledger.id='))
 
     created = int(time.time() * 1000)
-    env |= {'DDBKFCON_LIVE_BOOTSTRAP': bootstrap, 'DDBKFCON_LIVE_DIR': str(gates), 'DDBKFCON_LIVE_CREATED': str(created)}
+    env |= {'DDBKFCON_LIVE_BOOTSTRAP': bootstrap, 'DDBKFCON_LIVE_DIR': str(gates), 'DDBKFCON_LIVE_CREATED': str(created),
+            'DDBKFCON_LIVE_WORKER': str(properties), 'DDBKFCON_LIVE_CLUSTER': cluster, 'DDBKFCON_LIVE_LEDGER_ID': ledger_id}
 
     def ledger(action='read'):
         rows = [line.split()[1:] for line in java('connector.LedgerRolloverFixture$Tool', bootstrap, ledger_id, action)

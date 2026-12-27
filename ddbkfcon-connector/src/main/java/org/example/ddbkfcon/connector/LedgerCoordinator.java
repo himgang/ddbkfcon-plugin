@@ -48,7 +48,8 @@ import software.amazon.awssdk.services.dynamodb.streams.DynamoDbStreamsClient;
  * <p>Losing the ledger to another instance, lost or rewound witnesses, and missed shards all stop it and fail
  * the connector. It never reopens the ledger itself. Running tasks are not stopped by that failure. */
 final class LedgerCoordinator implements AutoCloseable {
-    static final int MAX_CONSECUTIVE_FAILURES = 10;
+    /** Longer than a brief AWS or Kafka outage. New shards wait meanwhile; running tasks do not. */
+    static final Duration MAX_OUTAGE = Duration.ofMinutes(15);
     private static final Logger LOG = LoggerFactory.getLogger(LedgerCoordinator.class);
     private static final Duration TIMEOUT = Duration.ofSeconds(30);
 
@@ -67,8 +68,9 @@ final class LedgerCoordinator implements AutoCloseable {
     private final Clock clock;
     private final Map<String, Instant> seenOpen = new HashMap<>();
     private StreamDiscoveryAccumulator.Result previous;
-    private int witnessFailures;
-    private int listingFailures;
+    private Instant witnessesFailedSince;
+    private Instant listingFailedSince;
+    private volatile boolean closing;
     private volatile Map<Shard, Entry> published;
     private Thread thread;
 
@@ -113,14 +115,14 @@ final class LedgerCoordinator implements AutoCloseable {
     void start(Duration interval, ConnectorContext context) {
         thread = new Thread(() -> {
             try {
-                while (!Thread.currentThread().isInterrupted()) {
+                while (!closing) {
                     tick();
                     Thread.sleep(interval.toMillis());
                 }
             } catch (InterruptedException | org.apache.kafka.common.errors.InterruptException stopped) {
                 // close() asked for this.
             } catch (RuntimeException failure) {
-                if (!Thread.currentThread().isInterrupted()) {
+                if (!closing) {
                     LOG.error("Shard coordination stopped", failure);
                     context.raiseError(failure);
                 }
@@ -143,9 +145,9 @@ final class LedgerCoordinator implements AutoCloseable {
         final Map<Shard, Mark> seen;
         try {
             seen = witnesses.get();
-            witnessFailures = 0;
+            witnessesFailedSince = null;
         } catch (RetriableException unavailable) {
-            witnessFailures = retry(witnessFailures, unavailable);
+            witnessesFailedSince = retry(witnessesFailedSince, unavailable);
             return;
         }
         var changes = new ArrayList<Entry>();
@@ -167,9 +169,9 @@ final class LedgerCoordinator implements AutoCloseable {
         var asked = clock.instant();
         try {
             latest = listing.get();
-            listingFailures = 0;
+            listingFailedSince = null;
         } catch (ConnectException unavailable) {
-            listingFailures = retry(listingFailures, unavailable);
+            listingFailedSince = retry(listingFailedSince, unavailable);
             return;
         }
         for (var shard : latest.shards()) if (!shard.closed()) seenOpen.put(shard.shardId(), asked);
@@ -195,10 +197,14 @@ final class LedgerCoordinator implements AutoCloseable {
         published = ledger.entries();
     }
 
-    private static int retry(int failures, RuntimeException cause) {
-        if (failures + 1 >= MAX_CONSECUTIVE_FAILURES) throw new ConnectException("Shard coordination kept failing", cause);
+    private Instant retry(Instant failedSince, RuntimeException cause) {
+        var now = clock.instant();
+        if (failedSince == null) failedSince = now;
+        if (Duration.between(failedSince, now).compareTo(MAX_OUTAGE) >= 0) {
+            throw new ConnectException("Shard coordination has failed since " + failedSince, cause);
+        }
         LOG.warn("Shard coordination will retry: {}", cause.toString());
-        return failures + 1;
+        return failedSince;
     }
 
     /** The current assignment of every unfinished shard. Safe to call from Connect's threads. */
@@ -216,6 +222,8 @@ final class LedgerCoordinator implements AutoCloseable {
     }
 
     @Override public void close() {
+        // A client library may swallow the interrupt, so the loop does not rely on it.
+        closing = true;
         if (thread == null) {
             release.run();
             return;

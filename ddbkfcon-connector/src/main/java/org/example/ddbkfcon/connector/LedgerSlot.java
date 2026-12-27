@@ -58,6 +58,8 @@ import org.slf4j.LoggerFactory;
  * and an old mark only makes rewind detection less precise. */
 final class LedgerSlot implements SyntheticFixedSlotRuntime.ExactEvidence {
     private static final Duration TIMEOUT = Duration.ofSeconds(30);
+    /** The first observation reads the whole witness topic; later ones only what is new. */
+    static final Duration FIRST_TIMEOUT = Duration.ofMinutes(5);
     private static final Logger LOG = LoggerFactory.getLogger(LedgerSlot.class);
     /** DynamoDB may trim a record at 24 hours. The last hour covers clock differences, rounded creation times,
      * a listing that reports a closed shard as open, and the time a read takes. */
@@ -79,6 +81,7 @@ final class LedgerSlot implements SyntheticFixedSlotRuntime.ExactEvidence {
     private final Map<Shard, Entry> entries;
     private final Stored stored;
     private final Clock clock;
+    private boolean caughtUp;
     private final Set<Shard> warned = new HashSet<>();
 
     LedgerSlot(Manifest manifest, Map<Shard, Entry> entries, Stored stored, Clock clock) {
@@ -114,7 +117,8 @@ final class LedgerSlot implements SyntheticFixedSlotRuntime.ExactEvidence {
     }
 
     @Override public SyntheticFixedSlotRuntime.ExactReadCut current() {
-        var observed = stored.observe(TIMEOUT);
+        var observed = stored.observe(caughtUp ? TIMEOUT : FIRST_TIMEOUT);
+        caughtUp = true;
         return new SyntheticFixedSlotRuntime.ExactReadCut(manifest, entries.entrySet().stream().collect(
                 Collectors.toMap(Map.Entry::getKey, e -> shard(e.getKey(), e.getValue(), observed.get(e.getKey())))));
     }

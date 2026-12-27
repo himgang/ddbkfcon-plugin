@@ -20,8 +20,23 @@ public final class SealedAlphaProfileValidator {
     /** Already decoded, with duplicate occurrences preserved. Do not parse into a map first. */
     public record Property(String key, String value) {}
 
+    /** The shard ledger a deployment must use. The ID comes from the operator's init command. */
+    public record Ledger(String topic, String ledgerId) {
+        public Ledger {
+            requireLiteral(topic);
+            requireLiteral(ledgerId);
+            require(!topic.isBlank() && !ledgerId.isBlank(), "missing ledger pin");
+        }
+    }
+
+    /** The ledger is null only for profiles that do not use one; their connector may not name one either. */
     public record Pins(String profileId, String kafkaClusterId, String streamIncarnation, int slotCount,
-                       String dataTopic, String witnessTopic, Map<String, String> artifactDigests) {
+                       String dataTopic, String witnessTopic, Map<String, String> artifactDigests, Ledger ledger) {
+        public Pins(String profileId, String kafkaClusterId, String streamIncarnation, int slotCount,
+                    String dataTopic, String witnessTopic, Map<String, String> artifactDigests) {
+            this(profileId, kafkaClusterId, streamIncarnation, slotCount, dataTopic, witnessTopic, artifactDigests, null);
+        }
+
         public Pins {
             for (String value : new String[]{profileId, kafkaClusterId, streamIncarnation, dataTopic, witnessTopic}) {
                 requireLiteral(value);
@@ -49,7 +64,8 @@ public final class SealedAlphaProfileValidator {
         }
         var topics = new HashSet<>(List.of(worker.get("config.storage.topic"), worker.get("offset.storage.topic"),
                 worker.get("status.storage.topic"), pins.dataTopic(), pins.witnessTopic()));
-        require(topics.size() == 5, "internal, data and witness topics must be distinct");
+        require(topics.size() == 5 && (pins.ledger() == null || topics.add(pins.ledger().topic())),
+                "internal, data, witness and ledger topics must be distinct");
         expect(worker, "config.providers", "");
         expect(worker, "exactly.once.source.support", "enabled");
         requireNonempty(connector, "name");
@@ -62,6 +78,13 @@ public final class SealedAlphaProfileValidator {
         expect(connector, "stream.incarnation", pins.streamIncarnation());
         expect(connector, "topic", pins.dataTopic());
         expect(connector, "witness.topic", pins.witnessTopic());
+        if (pins.ledger() == null) {
+            require(!connector.containsKey("ledger.topic") && !connector.containsKey("ledger.id"),
+                    "ledger settings without a pinned ledger");
+        } else {
+            expect(connector, "ledger.topic", pins.ledger().topic());
+            expect(connector, "ledger.id", pins.ledger().ledgerId());
+        }
         return new Profile(pins, worker, connector);
     }
 

@@ -34,5 +34,5 @@ The runner checks that every record is committed once, that children come after 
 
 ## Limits
 
-- Source data, worker pins, ownership, freshness and retention evidence are synthetic. The head attestation is built from the observations it approves, so it is not evidence of a trustworthy authority.
+- In the first two cases, source data, worker pins, ownership, freshness and retention evidence are synthetic. The rollover case reads the worker's real settings file, but its artifact digests are synthetic and nothing checks for launch overrides. The head attestation is built from the observations it approves, so it is not evidence of a trustworthy authority.
 - The rollover case uses the real age bound, but no stream here ever trims a record. There is no stale-writer or real DynamoDB Streams coverage.
