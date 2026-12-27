@@ -1,6 +1,6 @@
 # Shard ledger design
 
-**Status: approved design, partly implemented.** `ShardLedger` and `ShardLedgerCodec` hold the record format, transitions and recovery rules, and `ShardLedgerStore` reads and writes the topic. There is no `init` command and no connector uses the ledger yet; public startup stays fail-closed.
+**Status: approved design, partly implemented.** `ShardLedger` and `ShardLedgerCodec` hold the record format, transitions and recovery rules, and `ShardLedgerStore` reads and writes the topic. `LedgerInit` is the operator command and `LedgerDeployment` the startup check. No connector uses the ledger yet; public startup stays fail-closed.
 
 ## Decision
 
@@ -39,6 +39,21 @@ An earlier draft put the first-start approval in a file on every worker. The `in
 Written once by the operator command. It holds a random ledger ID, the stream ARN, connector name, slot count, Kafka cluster ID, and the **topic IDs** of the offset, witness and ledger topics. Kafka gives a recreated topic a new ID, and the 3.9.1 admin client exposes it.
 
 The operator copies the ledger ID into the connector config. A missing record, or any mismatch, halts startup. Starting over means new topics and a new `init`, never a reset.
+
+The command takes the properties files the deployment already uses, plus a `ledger.topic` line in the connector file. Create the topics first.
+
+```
+java -cp "$KAFKA_HOME/libs/*:<plugin directory>/*" org.example.ddbkfcon.coordination.LedgerInit \
+  worker.properties connector.properties [--confirm-first-start]
+```
+
+Without the flag it only checks. It refuses if:
+
+- the witness or ledger topic has ever held a record;
+- the ledger has more than one partition;
+- any of the three topics can expire data or allows unclean leader election. The witness topic may use `cleanup.policy=delete` only with unlimited retention.
+
+Startup repeats the topic checks, except for the unused-topic one. Offsets topics are shared across a Connect cluster, so `init` does not check for old offsets; one without a witness halts that shard.
 
 ### Ledger topic
 
@@ -90,7 +105,7 @@ The ledger supplies the anchor; `CheckpointReconciler` still applies the ownersh
 
 1. **Done:** record format, transitions and recovery rules, with every row of the table tested.
 2. **Done:** ledger reader and fenced writer, and witness offsets from `StoredCheckpointReader`. `ShardLedgerProbe` tests stale, late and dead writers, open transactions and a recreated ledger topic on a real broker. Rewound offset and witness topics are covered only by unit tests of the recovery rules.
-3. The `init` command and startup checks, including reading the real topic IDs and requiring a compacted, single-partition ledger topic.
+3. **Done:** the `init` command and startup checks, tested on a real broker including a recreated witness topic. Replication and ACLs are not checked.
 4. `TRIM_HORIZON` starts in `StartingPositionVerifier` and `SdkFixedSlotReader`, which currently accept only an exact sequence. Then shard discovery and parent-before-child admission, tested live with the in-memory stream, including a rollover during a crash.
 5. Retention bound, then review before any AWS test.
 

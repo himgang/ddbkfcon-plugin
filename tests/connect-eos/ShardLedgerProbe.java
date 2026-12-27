@@ -3,10 +3,14 @@ package org.example.ddbkfcon.coordination;
 import static org.example.ddbkfcon.coordination.ShardLedger.advance;
 import static org.example.ddbkfcon.coordination.ShardLedger.plan;
 
+import java.io.ByteArrayOutputStream;
+import java.io.PrintStream;
+import java.nio.file.Files;
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.ExecutionException;
 import org.apache.kafka.clients.admin.Admin;
 import org.apache.kafka.clients.admin.NewTopic;
 import org.apache.kafka.clients.producer.KafkaProducer;
@@ -92,21 +96,65 @@ public final class ShardLedgerProbe {
             dead.close(Duration.ZERO);
 
             // A recreated topic is empty and has a new ID; neither may pass as a first start.
-            admin.deleteTopics(List.of(topic)).all().get();
-            String recreated = null;
-            for (int i = 0; recreated == null; i++) {
-                try {
-                    recreated = create(admin, topic);
-                } catch (java.util.concurrent.ExecutionException pending) {
-                    if (i == 50) throw pending;
-                    Thread.sleep(100);
-                }
-            }
+            var recreated = recreate(admin, topic);
             require(!recreated.equals(binding.ledgerTopicId()), "recreated topic kept its ID");
             rejects("no init record", () -> ShardLedgerStore.open(client, topic, "ledger-1", binding, WAIT));
         }
+        initCommand(client, args[0]);
         System.out.println("PASS: stale, late and dead ledger writers cannot overwrite newer state; "
                 + "open transactions and recreated topics are never read as older or fresh state");
+    }
+
+    /** The operator command and normal startup, against real cluster and topic identities. */
+    private static void initCommand(Map<String, Object> client, String bootstrap) throws Exception {
+        var directory = Files.createTempDirectory("ledger-init");
+        var worker = Files.writeString(directory.resolve("worker.properties"),
+                "bootstrap.servers=" + bootstrap + "\noffset.storage.topic=init-offsets\ngroup.id=connect\n").toString();
+        var connector = Files.writeString(directory.resolve("connector.properties"), "name=ddb\ntasks.max=2\n"
+                + "stream.incarnation=stream\nwitness.topic=init-witness\nledger.topic=init-ledger\n").toString();
+        var settings = new LedgerDeployment.Settings("ddb", "stream", 2, "init-offsets", "init-witness", "init-ledger");
+        try (var admin = Admin.create(client)) {
+            create(admin, "init-offsets");
+            create(admin, "init-ledger");
+            require(init(1, worker, connector).contains("not confirmed"), "missing witness topic was accepted");
+            admin.createTopics(List.of(new NewTopic("init-witness", 1, (short) 1))).all().get();
+            require(init(1, worker, connector).contains("init-witness must set"), "expiring witness topic was accepted");
+            recreate(admin, "init-witness");
+
+            require(init(0, worker, connector).contains("nothing was written"), "check did not pass");
+            rejects("no init record", () -> LedgerDeployment.open(client, settings, "x", WAIT));
+            // The failed open used the ledger only to fence; it must still count as unused.
+            var output = init(0, worker, connector, LedgerInit.CONFIRM);
+            var id = output.lines().filter(line -> line.startsWith("ledger.id=")).findFirst().orElseThrow().substring(10);
+            require(init(1, worker, connector, LedgerInit.CONFIRM).contains("used before"), "second init was accepted");
+            LedgerDeployment.open(client, settings, id, WAIT).close();
+            rejects("different ledger", () -> LedgerDeployment.open(client, settings, "x", WAIT));
+
+            recreate(admin, "init-witness");
+            rejects("witness topic was recreated", () -> LedgerDeployment.open(client, settings, id, WAIT));
+        }
+        System.out.println("PASS: init needs explicit confirmation and unused, durable topics, runs once, and startup "
+                + "rejects a recreated witness topic");
+    }
+
+    private static String init(int expected, String... args) {
+        var bytes = new ByteArrayOutputStream();
+        var output = new PrintStream(bytes, true);
+        int status = LedgerInit.run(args, output, output);
+        require(status == expected, "init returned " + status + ": " + bytes);
+        return bytes.toString();
+    }
+
+    private static String recreate(Admin admin, String topic) throws Exception {
+        admin.deleteTopics(List.of(topic)).all().get();
+        for (int i = 0; ; i++) {
+            try {
+                return create(admin, topic);
+            } catch (ExecutionException pending) {
+                if (i == 50) throw pending;
+                Thread.sleep(100);
+            }
+        }
     }
 
     private static Map<Shard, Entry> read(Map<String, Object> client, String topic, Binding binding) {
