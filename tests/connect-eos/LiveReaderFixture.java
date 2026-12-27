@@ -6,6 +6,7 @@ import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
 import java.time.Clock;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.EnumSet;
 import java.util.HashMap;
@@ -186,7 +187,7 @@ public final class LiveReaderFixture extends SourceConnector {
                 var now = Clock.systemUTC().instant();
                 var cut = new Cut(shard, UUID.randomUUID().toString(), position);
                 var retention = new RetentionAdmissionGate.VerifiedEvidence(STREAM, now, now.plusSeconds(60),
-                        Duration.ofMinutes(1), new RetentionAdmissionGate.StopEnvelope(Duration.ofHours(24),
+                        Duration.between(Instant.ofEpochMilli(Long.parseLong(env("SINCE"))), now), new RetentionAdmissionGate.StopEnvelope(Duration.ofHours(24),
                         Duration.ofHours(20), Duration.ofHours(4)), EnumSet.allOf(RetentionAdmissionGate.VerifiedCheck.class));
                 return new SyntheticFixedSlotRuntime.ExactReadCut(manifest(), Map.of(shard,
                         new SyntheticFixedSlotRuntime.ExactShard(cut, reads, Map.of(), new BoundEvidence(cut, retention, authority))));

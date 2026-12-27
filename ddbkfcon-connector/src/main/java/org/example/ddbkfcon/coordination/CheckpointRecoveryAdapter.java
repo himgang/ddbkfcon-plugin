@@ -1,5 +1,6 @@
 package org.example.ddbkfcon.coordination;
 
+import java.time.Instant;
 import java.util.Base64;
 import java.util.HashMap;
 import java.util.List;
@@ -75,6 +76,11 @@ public final class CheckpointRecoveryAdapter {
     /** The decoded observed witness, or null when there is none. Decoding does not attest it as the head. */
     public static Witness witness(Read read, Shard shard) {
         return decodeWitness(read, new CheckpointWireCodec.Shard(shard.streamIncarnation(), shard.shardId()), shard).value();
+    }
+
+    /** When the observed witness says nothing older is unread, or null if it does not say. */
+    public static Instant unreadSince(Read read, CheckpointWireCodec.Shard shard) {
+        return read instanceof Present value ? CheckpointWireCodec.decodeWitness(value.bytes, shard).unreadSince() : null;
     }
 
     public static CheckpointWireCodec.Checkpoint toWire(Checkpoint model) {

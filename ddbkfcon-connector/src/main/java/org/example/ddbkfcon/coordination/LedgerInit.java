@@ -20,6 +20,7 @@ import java.io.PrintStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.Properties;
@@ -60,9 +61,10 @@ public final class LedgerInit {
                         + "DynamoDB still retains. Add " + CONFIRM + " to approve this first start.");
                 return 0;
             }
-            var init = new Init(UUID.randomUUID().toString(), binding);
+            var init = new Init(UUID.randomUUID().toString(), binding, Instant.now());
             ShardLedgerStore.initialize(client, settings.ledgerTopic(), init, TIMEOUT);
-            out.println("Ledger initialized. Add this line to the connector configuration:");
+            out.println("Ledger initialized. Changes from now on are covered, so start the connector within hours: it "
+                    + "halts once they could expire unread. Add this line to the connector configuration:");
             out.println("ledger.id=" + init.ledgerId());
             return 0;
         } catch (IOException | IllegalArgumentException | KafkaException failure) {

@@ -13,6 +13,7 @@
  */
 package org.example.ddbkfcon.connector;
 
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashSet;
@@ -66,9 +67,12 @@ public final class ShardDiscovery {
 
     /** Plans shards that the ledger lacks, each on the least loaded slot. A parent counts as gone only if both
      * listings show the child and lack the parent, because a single stale listing would otherwise turn its child into a new root and skip
-     * the parent's records. Two listings reduce that risk; they do not prove absence. */
+     * the parent's records. Two listings reduce that risk; they do not prove absence.
+     *
+     * <p>{@code seenOpen} holds when a shard was last known to be open. Its children cannot hold older changes,
+     * which keeps the bound current while a table is idle. */
     public static Plan plan(Init init, Map<Shard, Entry> ledger, StreamDiscoveryAccumulator.Result earlier,
-                            StreamDiscoveryAccumulator.Result latest, long generation) {
+                            StreamDiscoveryAccumulator.Result latest, Map<String, Instant> seenOpen, long generation) {
         var stream = init.binding().streamIncarnation();
         requireComplete(earlier, stream);
         requireComplete(latest, stream);
@@ -88,6 +92,7 @@ public final class ShardDiscovery {
             var shard = new Shard(stream, found.shardId());
             if (ledger.containsKey(shard)) continue;
             var parentId = found.parentShardId();
+            var unreadSince = init.createdAt();
             if (parentId != null) {
                 var parent = ledger.get(new Shard(stream, parentId));
                 if (parent == null && !listed.contains(parentId)) {
@@ -105,12 +110,17 @@ public final class ShardDiscovery {
                 } else if (parent == null || parent.status() != Status.FINISHED) {
                     waiting.add(found.shardId());
                     continue;
+                } else {
+                    unreadSince = parent.nothingUnreadBefore();
+                    var open = seenOpen.get(parentId);
+                    if (open != null && open.isAfter(unreadSince)) unreadSince = open;
                 }
             }
             int slot = 0;
             for (int i = 1; i < load.length; i++) if (load[i] < load[slot]) slot = i;
             load[slot]++;
-            ready.add(ShardLedger.plan(init, ledger, shard, slot, parentId, TrimHorizon.INSTANCE, generation));
+            ready.add(ShardLedger.plan(init, ledger, shard, slot, parentId, TrimHorizon.INSTANCE,
+                    unreadSince, generation));
         }
         return new Plan(List.copyOf(ready), Set.copyOf(waiting), Set.copyOf(missed));
     }

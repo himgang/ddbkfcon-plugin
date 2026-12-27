@@ -15,7 +15,9 @@ package org.example.ddbkfcon.connector;
 
 import java.io.IOException;
 import java.time.Clock;
+import java.time.Instant;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -72,6 +74,7 @@ final class SyntheticFixedSlotRuntime {
             }
             var now = clock.instant();
             var cuts = new ArrayList<Cut>(shards.size());
+            var unreadSince = new HashMap<Shard, Instant>();
             for (var shard : shards) {
                 var input = readCut.shards().get(shard);
                 var cut = input.requested();
@@ -90,22 +93,39 @@ final class SyntheticFixedSlotRuntime {
                     throw new ConnectException("Checkpoint belongs to a future assignment for " + shard);
                 }
                 // A durably finished shard needs no reads, but the slot's other shards carry on.
-                if (!completed) cuts.add(cut);
+                if (!completed) {
+                    cuts.add(cut);
+                    var retention = input.evidence().retention();
+                    unreadSince.put(shard, retention.observedAt().minus(retention.oldestPotentiallyUnreadAge()));
+                }
             }
-            var admitted = new AdmittedCuts(cuts, manifest.generation());
-            return () -> reader.pollExact(admitted);
+            var admitted = new AdmittedCuts(cuts, manifest.generation(), unreadSince);
+            return () -> {
+                var records = reader.pollExact(admitted);
+                // The process may have been suspended between the check above and the read.
+                if (!records.isEmpty() && cuts.stream().anyMatch(cut -> RetentionAdmissionGate.evaluate(
+                        cut.shard().streamIncarnation(), clock.instant(), readCut.shards().get(cut.shard()).evidence().retention())
+                        != RetentionAdmissionGate.Decision.ADMIT)) {
+                    throw new ConnectException("Retention evidence expired during the read; its records were discarded");
+                }
+                return records;
+            };
         });
     }
 
     static final class AdmittedCuts {
         private final List<Cut> cuts;
         private final long generation;
-        private AdmittedCuts(List<Cut> cuts, long generation) {
+        private final Map<Shard, Instant> unreadSince;
+        private AdmittedCuts(List<Cut> cuts, long generation, Map<Shard, Instant> unreadSince) {
             this.cuts = List.copyOf(cuts);
             this.generation = generation;
+            this.unreadSince = Map.copyOf(unreadSince);
         }
         List<Cut> cuts() { return cuts; }
         long generation() { return generation; }
+        /** From the retention evidence that admitted the cut. */
+        Instant unreadSince(Shard shard) { return unreadSince.get(shard); }
     }
 
     @FunctionalInterface
