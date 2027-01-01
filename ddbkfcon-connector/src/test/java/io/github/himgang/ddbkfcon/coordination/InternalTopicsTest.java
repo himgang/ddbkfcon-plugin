@@ -13,9 +13,27 @@
  */
 package io.github.himgang.ddbkfcon.coordination;
 
+import java.time.Duration;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.atomic.AtomicInteger;
+import org.apache.kafka.clients.admin.Admin;
+import org.apache.kafka.clients.admin.CreateTopicsResult;
+import org.apache.kafka.clients.admin.DescribeTopicsResult;
+import org.apache.kafka.clients.admin.ListOffsetsResult;
+import org.apache.kafka.clients.admin.ListOffsetsResult.ListOffsetsResultInfo;
+import org.apache.kafka.clients.admin.TopicDescription;
+import org.apache.kafka.common.KafkaFuture;
+import org.apache.kafka.common.Node;
+import org.apache.kafka.common.TopicPartition;
+import org.apache.kafka.common.TopicPartitionInfo;
+import org.apache.kafka.common.errors.UnknownTopicOrPartitionException;
+import org.apache.kafka.common.internals.KafkaFutureImpl;
 import org.apache.kafka.connect.errors.ConnectException;
 import org.testng.annotations.Test;
 
+import static org.mockito.ArgumentMatchers.*;
+import static org.mockito.Mockito.*;
 import static org.testng.Assert.*;
 
 public class InternalTopicsTest {
@@ -28,6 +46,63 @@ public class InternalTopicsTest {
         assertRejected("topic w is missing", null, 7L);
         assertRejected("topic l is missing", 5L, null);
         assertRejected("topic l is empty", 5L, 0L);
+    }
+
+    /** One broker describes the new topics while another, asked for their sizes, does not know them yet. */
+    @Test
+    public void waitsForEveryBrokerToLearnOfNewTopics() {
+        var admin = mock(Admin.class);
+        var unknown = InternalTopicsTest.<TopicDescription>failed();
+        var missing = mock(DescribeTopicsResult.class);
+        when(missing.topicNameValues()).thenReturn(Map.of("w", unknown, "l", unknown));
+        var described = mock(DescribeTopicsResult.class);
+        when(described.topicNameValues()).thenReturn(Map.of("w", topic("w"), "l", topic("l")));
+        when(admin.describeTopics(anyCollection())).thenReturn(missing, described);
+        var created = mock(CreateTopicsResult.class);
+        when(created.values()).thenReturn(Map.of("w", KafkaFuture.completedFuture(null), "l", KafkaFuture.completedFuture(null)));
+        when(admin.createTopics(anyCollection())).thenReturn(created);
+        var none = mock(ListOffsetsResult.class);
+        when(none.all()).thenReturn(KafkaFuture.completedFuture(Map.of()));
+        var denied = mock(ListOffsetsResult.class);
+        when(denied.all()).thenReturn(failed());
+        var empty = mock(ListOffsetsResult.class);
+        var end = new ListOffsetsResultInfo(0, -1, java.util.Optional.empty());
+        when(empty.all()).thenReturn(KafkaFuture.completedFuture(
+                Map.of(new TopicPartition("w", 0), end, new TopicPartition("l", 0), end)));
+        when(admin.listOffsets(anyMap())).thenReturn(none, denied, denied, empty);
+
+        InternalTopics.prepare(admin, "w", "l", null, Duration.ofSeconds(5));
+
+        verify(admin, times(4)).listOffsets(anyMap());
+    }
+
+    @Test
+    public void aMissingTopicOrAnotherErrorStillFails() {
+        var calls = new AtomicInteger();
+        var lost = expectThrows(ConnectException.class, () -> InternalTopics.whileUnknown(Duration.ofMillis(300), () -> {
+            calls.incrementAndGet();
+            throw new ConnectException("gone", new UnknownTopicOrPartitionException());
+        }));
+        assertEquals(lost.getMessage(), "gone");
+        assertTrue(calls.get() > 1);
+        calls.set(0);
+        expectThrows(ConnectException.class, () -> InternalTopics.whileUnknown(Duration.ofSeconds(5), () -> {
+            calls.incrementAndGet();
+            throw new ConnectException("denied", new org.apache.kafka.common.errors.TopicAuthorizationException("w"));
+        }));
+        assertEquals(calls.get(), 1);
+    }
+
+    private static <T> KafkaFuture<T> failed() {
+        var future = new KafkaFutureImpl<T>();
+        future.completeExceptionally(new UnknownTopicOrPartitionException());
+        return future;
+    }
+
+    private static KafkaFuture<TopicDescription> topic(String name) {
+        var node = new Node(1, "broker", 9092);
+        return KafkaFuture.completedFuture(new TopicDescription(name, false,
+                List.of(new TopicPartitionInfo(0, node, List.of(node), List.of(node)))));
     }
 
     private static void assertRejected(String reason, Long witness, Long ledger) {

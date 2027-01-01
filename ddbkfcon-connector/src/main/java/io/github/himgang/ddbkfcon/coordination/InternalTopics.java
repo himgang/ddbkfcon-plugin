@@ -24,6 +24,7 @@ import java.util.Set;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.function.Supplier;
 import org.apache.kafka.clients.admin.Admin;
 import org.apache.kafka.clients.admin.NewTopic;
 import org.apache.kafka.clients.admin.OffsetSpec;
@@ -44,12 +45,21 @@ public final class InternalTopics {
     private static final Map<String, String> WITNESS = Map.of("cleanup.policy", "compact",
             "unclean.leader.election.enable", "false", "segment.bytes", "16777216", "min.compaction.lag.ms", "3600000");
 
+    /** How long brokers may disagree about a new topic. They normally agree within a second. */
+    static final Duration PROPAGATION = Duration.ofSeconds(10);
+
     private InternalTopics() { }
 
     /** The replication factor is null for the broker's default. */
     public static void prepare(Map<String, ?> clientSettings, String witness, String ledger, Short replication,
                                Duration timeout) {
         try (var admin = Admin.create(new HashMap<>(clientSettings))) {
+            prepare(admin, witness, ledger, replication, timeout);
+        }
+    }
+
+    static void prepare(Admin admin, String witness, String ledger, Short replication, Duration timeout) {
+        try {
             long deadline = System.nanoTime() + timeout.toNanos();
             var sizes = sizes(admin, List.of(witness, ledger), timeout);
             requireConsistent(witness, ledger, sizes.get(witness), sizes.get(ledger));
@@ -95,8 +105,32 @@ public final class InternalTopics {
     public static final String START_OVER = "Restore it, or use a new connector name to start over; changes that DynamoDB "
             + "has already deleted would then be missed";
 
-    /** How many records each existing topic has ever held, including aborted ones. */
+    /** Repeats a check for a while if a broker does not know a topic. Each broker learns of a new topic in its own time,
+     * so one can deny a topic that another has just described. */
+    static <T> T whileUnknown(Duration limit, Supplier<T> check) {
+        long deadline = System.nanoTime() + limit.toNanos();
+        while (true) {
+            try {
+                return check.get();
+            } catch (ConnectException failure) {
+                if (!(failure.getCause() instanceof UnknownTopicOrPartitionException)
+                        || System.nanoTime() - deadline >= 0) throw failure;
+            }
+            try {
+                Thread.sleep(200);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new ConnectException("Interrupted while waiting for a topic", e);
+            }
+        }
+    }
+
     private static Map<String, Long> sizes(Admin admin, List<String> topics, Duration timeout) {
+        return whileUnknown(PROPAGATION, () -> sizesNow(admin, topics, timeout));
+    }
+
+    /** How many records each existing topic has ever held, including aborted ones. */
+    private static Map<String, Long> sizesNow(Admin admin, List<String> topics, Duration timeout) {
         var partitions = new HashMap<String, Set<TopicPartition>>();
         for (var requested : admin.describeTopics(topics).topicNameValues().entrySet()) {
             try {

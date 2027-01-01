@@ -204,7 +204,7 @@ public class LedgerCoordinatorTest {
     }
 
     @Test
-    public void onlyTheFirstObservationGetsTheLongTimeout() {
+    public void everyObservationCanWaitOutAnOutage() {
         coordinator.tick();
         coordinator.tick();
         var assigned = LedgerSlot.assigned(config("a", 1), 0, "stream", ledger);
@@ -215,7 +215,7 @@ public class LedgerCoordinatorTest {
         }, new TestClock());
         slot.current();
         slot.current();
-        assertEquals(timeouts, List.of(LedgerSlot.FIRST_TIMEOUT, Duration.ofSeconds(30)));
+        assertEquals(timeouts, List.of(LedgerCoordinator.MAX_OUTAGE, LedgerCoordinator.MAX_OUTAGE));
     }
 
     @Test

@@ -10,7 +10,7 @@ Reviewed 2026-12-27, by the same author as most of the code. **It does not repla
 |---|---|
 | The coordinator failed after 10 quick errors, so an AWS outage of a few seconds could stop the connector | It retries for 15 minutes |
 | Closing the coordinator relied on a thread interrupt that a client library can swallow | It also checks a flag |
-| A task gave up after 30 seconds if the witness topic was too long to read, and halted for no reason | The first read gets 5 minutes |
+| A task gave up after 30 seconds if the witness topic was too long to read, and halted for no reason | It waits as long as for any outage, 15 minutes |
 | The ledger topic and ID were outside the sealed profile | The profile pins them, and rejects ledger settings it does not expect |
 
 ## Blockers found, now closed locally

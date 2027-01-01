@@ -55,9 +55,6 @@ import org.slf4j.Logger;
  * <p>The ledger copy is read at task start and only ages. That is safe because entries never move or restart,
  * and an old mark only makes rewind detection less precise. */
 final class LedgerSlot implements SyntheticFixedSlotRuntime.ExactEvidence {
-    private static final Duration TIMEOUT = Duration.ofSeconds(30);
-    /** The first observation reads the whole witness topic; later ones only what is new. */
-    static final Duration FIRST_TIMEOUT = Duration.ofMinutes(5);
     /** DynamoDB may trim a record at 24 hours. The last hour covers clock differences, rounded creation times,
      * a listing that reports a closed shard as open, and the time a read takes. */
     static final Duration STOP = Duration.ofHours(23);
@@ -78,7 +75,6 @@ final class LedgerSlot implements SyntheticFixedSlotRuntime.ExactEvidence {
     private final Map<Shard, Entry> entries;
     private final Stored stored;
     private final Clock clock;
-    private boolean caughtUp;
     private final UnreadAge unread = new UnreadAge();
 
     LedgerSlot(Manifest manifest, Map<Shard, Entry> entries, Stored stored, Clock clock) {
@@ -114,8 +110,9 @@ final class LedgerSlot implements SyntheticFixedSlotRuntime.ExactEvidence {
     }
 
     @Override public SyntheticFixedSlotRuntime.ExactReadCut current() {
-        var observed = stored.observe(caughtUp ? TIMEOUT : FIRST_TIMEOUT);
-        caughtUp = true;
+        // Long enough for a Kafka outage and for reading the whole witness topic the first time. Progress that can be
+        // read but is missing or wrong is reported much sooner.
+        var observed = stored.observe(LedgerCoordinator.MAX_OUTAGE);
         return new SyntheticFixedSlotRuntime.ExactReadCut(manifest, entries.entrySet().stream().collect(
                 Collectors.toMap(Map.Entry::getKey, e -> shard(e.getKey(), e.getValue(), observed.get(e.getKey())))));
     }
