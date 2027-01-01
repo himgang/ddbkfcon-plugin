@@ -40,6 +40,14 @@ def exercise(root, kafka, work, broker, cluster, spawn, run, exited, broker_proc
     archive = build(root, work)
     with ZipFile(archive) as content:
         content.extractall(plugins)
+        libraries = hashlib.sha256()
+        for name in sorted(content.namelist()):
+            part = hashlib.sha256(content.read(name)).hexdigest()
+            if name.endswith('.jar') and 'ddbkfcon-connector' not in name:
+                libraries.update(f'{part} {name}'.encode())
+            else:
+                print(f'PART {part}  {name}', flush=True)
+        print(f'PART {libraries.hexdigest()}  all libraries', flush=True)
     installed, = plugins.iterdir()
     version = installed.name.removeprefix('ddbkfcon-')
     # The test writer and checker, where the worker cannot see them.
