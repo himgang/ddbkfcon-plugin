@@ -9,11 +9,12 @@ import re
 import sys
 from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 
-from connect_eos_dependencies import fixture_jars
+from connect_eos_dependencies import connector_jar, fixture_jars
 
 README = '''{name}
 
-NOT USABLE YET: this connector refuses to start. See https://github.com/himgang/ddbkfcon-plugin
+A Kafka Connect source connector for DynamoDB Streams. Pre-releases are for testing only, not for data that
+matters. User guide: https://github.com/himgang/ddbkfcon-plugin/blob/master/docs/user-guide.md
 
 Unpack this folder into a directory listed in the Connect worker's plugin.path, on every worker, and
 restart the workers. It needs Java 17 or later. LICENSE and NOTICE cover the connector itself;
@@ -35,16 +36,13 @@ def licences(report, jars):
 
 def build(root, output):
     root, target = Path(root), Path(root) / 'ddbkfcon-connector' / 'target'
-    projects = [path for path in target.glob('ddbkfcon-connector-*.jar')
-                if not path.stem.endswith(('-sources', '-javadoc', '-tests'))]
-    if len(projects) != 1:
-        raise RuntimeError(f'Expected one connector JAR, found {projects}')
+    project = connector_jar(target)
     jars = [Path(path) for path in fixture_jars((target / 'runtime-classpath.txt').read_text())]
-    name = projects[0].stem.replace('ddbkfcon-connector', 'ddbkfcon')
+    name = project.stem.replace('ddbkfcon-connector', 'ddbkfcon')
     files = {'README.txt': README.format(name=name).encode(),
              'LICENSE': (root / 'LICENSE').read_bytes(), 'NOTICE': (root / 'NOTICE').read_bytes(),
              'THIRD-PARTY.txt': licences((target / 'generated-sources/license/THIRD-PARTY.txt').read_text(), jars).encode()}
-    for jar in [projects[0], *jars]:
+    for jar in [project, *jars]:
         if jar.name in files:
             raise RuntimeError('Duplicate JAR name: ' + jar.name)
         files[jar.name] = jar.read_bytes()

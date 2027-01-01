@@ -11,7 +11,7 @@ import urllib.error
 from connect_eos_rest import ConnectRest, await_factory_offset
 from connect_eos_policy import assert_policy_rejection, assert_safe_baseline
 from connect_eos_filtered import backing_latest, rest_map
-from connect_eos_dependencies import fixture_jars
+from connect_eos_dependencies import connector_jar, fixture_jars
 from connect_eos_attempts import assert_restart_attempts
 from connect_eos_overlap import assert_overlap_evidence
 from connect_eos_isolation import setup_required
@@ -275,7 +275,7 @@ auto.create.topics.enable=false
         os.mkdir(plugin)
         classpath = open(os.path.join(root, 'ddbkfcon-connector/target/runtime-classpath.txt')).read()
         jars = fixture_jars(classpath)
-        project = os.path.join(root, 'ddbkfcon-connector/target/ddbkfcon-connector-0.1.0-SNAPSHOT.jar')
+        project = str(connector_jar(os.path.join(root, 'ddbkfcon-connector/target')))
         if not os.path.isfile(project): raise RuntimeError('Build the project JAR first')
         for path in [project] + list(dict.fromkeys(jars)):
             os.symlink(path, os.path.join(plugin, os.path.basename(path)))

@@ -29,7 +29,7 @@ import org.apache.kafka.connect.errors.ConnectException;
 import software.amazon.awssdk.services.dynamodb.streams.DynamoDbStreamsClient;
 
 /** The connector for a supervised test against a disposable table. It is built separately and is never part of the
- * published artifact, whose connector refuses to start.
+ * published artifact.
  *
  * <p>It starts exactly as {@link ConfiguredSource} does, and adds only two guards: the table's name, and a file an
  * operator places beside its JAR, which the submitted connector config must match exactly. */

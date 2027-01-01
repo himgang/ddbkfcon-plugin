@@ -26,7 +26,7 @@ Only string keys and string values are emitted, suitable for schemaless Connect
 converters; the tests exercise Kafka's JsonConverter with schemas disabled.
 
 This codec does not establish durable commits, shard lineage, fencing, or a KCL
-checkpoint bridge, and it does not make the fail-closed connector operational.
+checkpoint bridge. The running connector does not save these offsets.
 
 The fixed-slot reader reuses only the partition. Its source offset is instead
 `{"checkpoint": <base64url v1 checkpoint>}`; recovery rejects this codec's bare
@@ -42,7 +42,7 @@ namespace and partition together into the backing-store key.
 This is a breaking change to the earlier pre-release v1 three-field partition.
 There is no fallback and no migration of persisted old positions. A future
 upgrade from that representation requires an explicit migration; resetting
-offsets can lose data. The connector remains fail-closed.
+offsets can lose data.
 
 Stable field order alone does not guarantee stable bytes across converters or
 versions: keep the key converter, its version and configuration, and the

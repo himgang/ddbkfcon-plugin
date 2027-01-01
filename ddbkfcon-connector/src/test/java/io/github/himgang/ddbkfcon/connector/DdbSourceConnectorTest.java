@@ -15,69 +15,59 @@ package io.github.himgang.ddbkfcon.connector;
 
 import static org.testng.Assert.*;
 
+import java.lang.reflect.Modifier;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Map;
 import java.util.ServiceLoader;
 import java.util.Set;
-import org.apache.kafka.common.config.ConfigException;
+import org.apache.kafka.connect.connector.Connector;
 import org.apache.kafka.connect.errors.ConnectException;
 import org.apache.kafka.connect.source.ExactlyOnceSupport;
 import org.apache.kafka.connect.source.SourceConnector;
 import org.testng.annotations.Test;
 
 public class DdbSourceConnectorTest {
-    private static final Map<String, String> VALID = Map.of(
-            "stream.arn", "arn:aws:dynamodb:us-east-1:123456789012:table/t/stream/2026-01-01T00:00:00.000",
-            "topic", "events", "witness.topic", "witness", "ledger.topic", "ledger", "ledger.id", "ledger-1",
-            "worker.fingerprint", "0a".repeat(32));
+    private final DdbSourceConnector connector = new DdbSourceConnector();
 
-    private static void failsClosed(Runnable action) {
-        ConnectException error = expectThrows(ConnectException.class, action::run);
-        assertTrue(error.getMessage().contains("coordination"));
-        assertTrue(error.getMessage().contains("checkpointing"));
-        assertTrue(error.getMessage().contains("not implemented"));
-    }
-
-    @Test
-    public void serviceLoaderFindsConnector() {
+    @Test public void serviceLoaderFindsConnector() {
         assertTrue(ServiceLoader.load(SourceConnector.class).stream()
                 .anyMatch(provider -> provider.type().equals(DdbSourceConnector.class)));
     }
 
-    @Test
-    public void connectorLifecycleFailsClosed() {
-        DdbSourceConnector connector = new DdbSourceConnector();
-        assertEquals(connector.version(), "0.1.0-SNAPSHOT");
-        assertEquals(connector.taskClass(), DdbSourceTask.class);
-        failsClosed(() -> connector.taskConfigs(1));
-        failsClosed(() -> connector.start(VALID));
-        failsClosed(() -> connector.start(Map.of()));
-        failsClosed(() -> connector.taskConfigs(0));
-        assertEquals(connector.exactlyOnceSupport(VALID), ExactlyOnceSupport.UNSUPPORTED);
-        connector.stop();
-        connector.stop();
-        failsClosed(() -> connector.start(VALID));
-        failsClosed(() -> connector.taskConfigs(1));
+    /** Connect also scans the JAR for classes, and would offer users any other connector it finds. */
+    @Test public void noOtherConnectorCanBeFound() throws Exception {
+        var root = Path.of(DdbSourceConnector.class.getProtectionDomain().getCodeSource().getLocation().toURI());
+        var found = new ArrayList<Class<?>>();
+        try (var files = Files.walk(root)) {
+            for (var file : files.filter(path -> path.toString().endsWith(".class")).toList()) {
+                var name = root.relativize(file).toString().replace('/', '.').replaceAll("\\.class$", "");
+                var type = Class.forName(name, false, getClass().getClassLoader());
+                if (Connector.class.isAssignableFrom(type) && !Modifier.isAbstract(type.getModifiers())) found.add(type);
+            }
+        }
+        assertEquals(found, List.of(DdbSourceConnector.class));
     }
 
-    @Test
-    public void taskLifecycleFailsClosed() {
-        DdbSourceTask task = new DdbSourceTask();
-        assertEquals(task.version(), "0.1.0-SNAPSHOT");
-        failsClosed(task::poll);
-        failsClosed(() -> task.start(VALID));
-        failsClosed(task::poll);
-        task.stop();
-        task.stop();
-        failsClosed(task::poll);
-    }
-
-    @Test
-    public void connectorExposesRealIndependentConfig() {
-        DdbSourceConnector connector = new DdbSourceConnector();
+    @Test public void exposesOnlyItsOwnSettings() {
         assertEquals(connector.config().configKeys().keySet(),
-                Set.of("stream.arn", "topic", "witness.topic", "ledger.topic", "ledger.id", "worker.fingerprint"));
-        assertEquals(connector.config().parse(VALID), VALID);
-        assertThrows(ConfigException.class, () -> connector.config().parse(Map.of()));
-        assertNotSame(connector.config(), connector.config());
+                Set.of("stream.arn", "topic", "initial.position", "internal.kafka.bootstrap.servers"));
+        assertEquals(connector.taskClass(), DdbSourceTask.class);
+        assertEquals(connector.exactlyOnceSupport(Map.of()), ExactlyOnceSupport.SUPPORTED);
+    }
+
+    @Test public void versionComesFromTheBuild() {
+        assertTrue(connector.version().matches("[0-9]+\\.[0-9]+\\.[0-9]+(-[A-Za-z0-9.]+)?"), connector.version());
+        assertEquals(new DdbSourceTask().version(), connector.version());
+    }
+
+    @Test public void anIncompleteConfigurationStartsNothing() {
+        for (Runnable start : List.<Runnable>of(() -> connector.start(Map.of()), () -> new DdbSourceTask().start(Map.of()))) {
+            var failure = expectThrows(ConnectException.class, start::run);
+            assertTrue(failure.getMessage().contains("stream.arn is required"), failure.getMessage());
+        }
+        connector.stop();
     }
 }

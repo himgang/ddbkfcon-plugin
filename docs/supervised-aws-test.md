@@ -2,7 +2,7 @@
 
 **Not a release.** It ran against AWS once, with [these results](aws-test-results.md). The test itself, its pass conditions and its stop conditions are in the [design review](design-review.md#proposed-aws-test). Each run needs the owner's explicit approval.
 
-The published connector refuses to start. This separate plugin, `supervised/SupervisedSource.java`, starts exactly as the [approved design](startup-design.md) describes, so an AWS test runs the code that will be released. It adds only the guards below. It is built by hand and never enters the published artifact. The December 2026 test used an earlier startup, with an `init` command and a worker fingerprint.
+This separate plugin, `supervised/SupervisedSource.java`, starts exactly as the [approved design](startup-design.md) describes, so an AWS test runs the code that will be released. It adds only the guards below. It is built by hand and never enters the published artifact. The December 2026 test used an earlier startup, with an `init` command and a worker fingerprint.
 
 ## What stops it from running by accident
 

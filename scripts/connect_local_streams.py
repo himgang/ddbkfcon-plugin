@@ -10,7 +10,7 @@ import tarfile
 import time
 import urllib.error
 from pathlib import Path
-from connect_eos_dependencies import fixture_jars
+from connect_eos_dependencies import connector_jar, fixture_jars
 from connect_eos_env import worker_environment
 from connect_eos_rest import ConnectRest
 from free_port import free_port
@@ -54,7 +54,7 @@ def exercise(root, kafka, work, broker, cluster, spawn, run, exited, broker_proc
     plugins = Path(work, 'plugins'); plugins.mkdir()
     plugin = plugins / 'local'; plugin.mkdir()
     cp = Path(root, 'ddbkfcon-connector/target/runtime-classpath.txt').read_text()
-    project = Path(root, 'ddbkfcon-connector/target/ddbkfcon-connector-0.1.0-SNAPSHOT.jar')
+    project = connector_jar(Path(root, 'ddbkfcon-connector/target'))
     for jar in [str(project)] + fixture_jars(cp):
         os.symlink(jar, plugin / Path(jar).name)
     classes = Path(work, 'classes'); classes.mkdir()

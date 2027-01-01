@@ -22,6 +22,8 @@ import io.github.himgang.ddbkfcon.coordination.ShardLedger.Delivery;
 import io.github.himgang.ddbkfcon.coordination.ShardLedger.Init;
 import io.github.himgang.ddbkfcon.coordination.ShardLedgerStore;
 import io.github.himgang.ddbkfcon.coordination.StoredCheckpointReader;
+import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
@@ -30,6 +32,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Properties;
 import java.util.UUID;
 import java.util.function.Supplier;
 import org.apache.kafka.common.KafkaException;
@@ -50,13 +53,13 @@ import software.amazon.awssdk.services.dynamodb.streams.DynamoDbStreamsClient;
 
 /** The connector started from its configuration alone. See docs/startup-design.md.
  *
- * <p><b>Abstract on purpose.</b> Connect offers every concrete connector class it finds in a plugin's JAR files, so
- * a concrete one here would bypass {@link DdbSourceConnector}'s refusal to start. Only tests extend it until
- * the release gates are met. */
+ * <p>Abstract, because Connect offers every concrete connector class it finds in a plugin's JAR files. Users get
+ * {@link DdbSourceConnector}; tests extend this class with a stream of their own. */
 public abstract class ConfiguredSource extends SourceConnector {
     private static final Logger LOG = LoggerFactory.getLogger(ConfiguredSource.class);
     private static final Duration TIMEOUT = Duration.ofSeconds(30);
-    private static final String VERSION = "0.1.0-SNAPSHOT";
+    static final String TESTED_CONNECT = "3.9.1";
+    private static final String VERSION = version("version.properties");
 
     private Map<String, String> config;
     private StartupConfig startup;
@@ -68,8 +71,22 @@ public abstract class ConfiguredSource extends SourceConnector {
     ConnectorContext observed(ConnectorContext context) { return context; }
     Duration interval() { return Duration.ofSeconds(30); }
 
+    /** Written by the build. */
+    private static String version(String resource) {
+        var written = new Properties();
+        try (var input = ConfiguredSource.class.getResourceAsStream(resource)) {
+            written.load(input);
+        } catch (IOException unreadable) {
+            throw new UncheckedIOException(unreadable);
+        }
+        return written.getProperty("version");
+    }
+
     @Override public void start(Map<String, String> properties) {
         LOG.info("Starting ddbkfcon {} on Kafka Connect {}", VERSION, AppInfoParser.getVersion());
+        if (!TESTED_CONNECT.equals(AppInfoParser.getVersion())) {
+            LOG.warn("This connector has only been tested on Kafka Connect {}", TESTED_CONNECT);
+        }
         config = Map.copyOf(properties);
         startup = StartupConfig.parse(config);
         var deployment = startup.deployment();

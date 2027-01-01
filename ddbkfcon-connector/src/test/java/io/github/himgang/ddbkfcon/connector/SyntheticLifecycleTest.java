@@ -60,9 +60,9 @@ public class SyntheticLifecycleTest {
     private static final SourceRecord RECORD = new SourceRecord(Map.of(), Map.of(), "data", null, "record");
     private static final Instant NOW = Instant.parse("2000-01-01T00:00:00Z");
 
-    static DdbSourceTask sdkTask(SdkFixedSlotReader reader, Clock clock,
+    static FixedSlotTask sdkTask(SdkFixedSlotReader reader, Clock clock,
             SyntheticFixedSlotRuntime.ExactEvidence evidence) {
-        var task = new DdbSourceTask(SyntheticFixedSlotRuntime.withSdk(0, () -> EVIDENCE, evidence, clock, reader));
+        var task = new FixedSlotTask(SyntheticFixedSlotRuntime.withSdk(0, () -> EVIDENCE, evidence, clock, reader));
         task.start(TASK);
         return task;
     }
@@ -83,7 +83,7 @@ public class SyntheticLifecycleTest {
         var bound = new StartingPositionVerifier.BoundEvidence(cut, recovery().retention(), authority);
         var sdk = new SdkFixedSlotReaderTest.FakeSdk();
         var supplied = new AtomicReference<SyntheticFixedSlotRuntime.ExactReadCut>();
-        var task = new DdbSourceTask(SyntheticFixedSlotRuntime.withSdk(0, () -> EVIDENCE, supplied::get,
+        var task = new FixedSlotTask(SyntheticFixedSlotRuntime.withSdk(0, () -> EVIDENCE, supplied::get,
                 Clock.fixed(NOW, ZoneOffset.UTC), new SdkFixedSlotReader(sdk, "data", "witness")));
         task.start(TASK);
         assertThrows(ConnectException.class, task::poll);
@@ -115,7 +115,7 @@ public class SyntheticLifecycleTest {
         var mismatched = new StartingPositionVerifier.Cut(shard, "resume", new StartingPositionVerifier.Recovery(other));
         var sdk = new SdkFixedSlotReaderTest.FakeSdk();
         var supplied = new AtomicReference<SyntheticFixedSlotRuntime.ExactReadCut>();
-        var task = new DdbSourceTask(SyntheticFixedSlotRuntime.withSdk(0, () -> EVIDENCE, supplied::get,
+        var task = new FixedSlotTask(SyntheticFixedSlotRuntime.withSdk(0, () -> EVIDENCE, supplied::get,
                 Clock.fixed(NOW, ZoneOffset.UTC), new SdkFixedSlotReader(sdk, "data", "witness")));
         task.start(TASK);
 
@@ -175,7 +175,7 @@ public class SyntheticLifecycleTest {
                 first, new SyntheticFixedSlotRuntime.ExactShard(firstCut, absent, Map.of(), firstBound),
                 second, new SyntheticFixedSlotRuntime.ExactShard(secondCut, absent, Map.of(), firstBound)));
         var sdk = new SdkFixedSlotReaderTest.FakeSdk();
-        var task = new DdbSourceTask(SyntheticFixedSlotRuntime.withSdk(0, () -> deployment, () -> cut,
+        var task = new FixedSlotTask(SyntheticFixedSlotRuntime.withSdk(0, () -> deployment, () -> cut,
                 Clock.fixed(NOW, ZoneOffset.UTC), new SdkFixedSlotReader(sdk, "data", "witness")));
         task.start(FixedSlotAlphaBoundary.publishedConfigs(2, FixedSlotAlphaBoundary.properties(CONNECTOR),
                 deployment).get(0));
@@ -212,7 +212,7 @@ public class SyntheticLifecycleTest {
                                         Set.of(), Map.of())))));
         var sdk = new SdkFixedSlotReaderTest.FakeSdk();
         sdk.pages.add(SdkFixedSlotReaderTest.page("next", SdkFixedSlotReaderTest.record(SEQUENCE)));
-        var task = new DdbSourceTask(SyntheticFixedSlotRuntime.withSdk(0, () -> deployment, () -> cut,
+        var task = new FixedSlotTask(SyntheticFixedSlotRuntime.withSdk(0, () -> deployment, () -> cut,
                 Clock.fixed(NOW, ZoneOffset.UTC), new SdkFixedSlotReader(sdk, "data", "witness")));
         task.start(FixedSlotAlphaBoundary.publishedConfigs(2, FixedSlotAlphaBoundary.properties(CONNECTOR),
                 deployment).get(0));
@@ -228,12 +228,12 @@ public class SyntheticLifecycleTest {
                 manifest, new Continuation(EVIDENCE.manifest(), 2), Set.of(SHARD));
         var config = FixedSlotAlphaBoundary.preview(2, FixedSlotAlphaBoundary.properties(CONNECTOR), proposal)
                 .get(0);
-        var connector = new DdbSourceConnector(() -> proposal);
+        var connector = new FixedSlotConnector(() -> proposal);
         var task = task(() -> proposal, SyntheticLifecycleTest::recovery, ignored -> List.of(RECORD));
         assertThrows(ConnectException.class, () -> connector.start(CONNECTOR));
         assertThrows(ConnectException.class, () -> task.start(config));
         var current = new AtomicReference<>(EVIDENCE);
-        var running = new DdbSourceConnector(current::get);
+        var running = new FixedSlotConnector(current::get);
         running.start(CONNECTOR);
         current.set(proposal);
         assertThrows(ConnectException.class, () -> running.taskConfigs(2));
@@ -276,7 +276,7 @@ public class SyntheticLifecycleTest {
             @Override public Instant instant() { return time.get(); }
         };
         var read = new AtomicBoolean();
-        var task = new DdbSourceTask(new SyntheticFixedSlotRuntime(0, () -> EVIDENCE, () -> cut, clock,
+        var task = new FixedSlotTask(new SyntheticFixedSlotRuntime(0, () -> EVIDENCE, () -> cut, clock,
                 ignored -> {
                     assertFalse(read.getAndSet(true), "reader called after retention expired");
                     return List.of(RECORD);
@@ -291,7 +291,7 @@ public class SyntheticLifecycleTest {
     @Test
     public void stopInvalidatesPendingConnectorStart() throws Exception {
         var gate = new Gate();
-        var connector = new DdbSourceConnector(() -> gate.pause(EVIDENCE));
+        var connector = new FixedSlotConnector(() -> gate.pause(EVIDENCE));
         rejectAcross(gate, () -> { connector.start(CONNECTOR); return null; }, connector::stop);
         assertThrows(ConnectException.class, () -> connector.taskConfigs(2));
     }
@@ -307,7 +307,7 @@ public class SyntheticLifecycleTest {
     @Test
     public void taskConfigsRejectsResultAfterIdenticalRestart() throws Exception {
         var gate = new Gate();
-        var connector = new DdbSourceConnector(() -> gate.pause(EVIDENCE));
+        var connector = new FixedSlotConnector(() -> gate.pause(EVIDENCE));
         connector.start(CONNECTOR);
         rejectAcross(gate, () -> connector.taskConfigs(2), () -> {
             connector.stop();
@@ -342,9 +342,9 @@ public class SyntheticLifecycleTest {
         assertThrows(ConnectException.class, task::poll);
     }
 
-    private static DdbSourceTask task(SyntheticFixedSlotRuntime.DeploymentEvidence evidence,
+    private static FixedSlotTask task(SyntheticFixedSlotRuntime.DeploymentEvidence evidence,
             SyntheticFixedSlotRuntime.RecoveryEvidence recovery, SyntheticFixedSlotRuntime.SyntheticSource source) {
-        return new DdbSourceTask(new SyntheticFixedSlotRuntime(0, evidence, recovery,
+        return new FixedSlotTask(new SyntheticFixedSlotRuntime(0, evidence, recovery,
                 Clock.fixed(NOW, ZoneOffset.UTC), source));
     }
 

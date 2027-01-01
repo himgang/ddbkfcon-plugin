@@ -11,7 +11,7 @@ import sys
 import tempfile
 from zipfile import ZipFile
 
-from connect_eos_dependencies import fixture_jars
+from connect_eos_dependencies import connector_jar, fixture_jars
 
 CLASS = 'io.github.himgang.ddbkfcon.connector.SupervisedSource'
 
@@ -20,7 +20,7 @@ def build(root, kafka, plugin, *, name=CLASS, sources=(), jar='supervised.jar', 
     """The local fixture builds itself around the same source, so what it tests is what this installs."""
     root, plugin = Path(root), Path(plugin)
     target = root / 'ddbkfcon-connector' / 'target'
-    project = target / 'ddbkfcon-connector-0.1.0-SNAPSHOT.jar'
+    project = connector_jar(target)
     with ZipFile(project) as production:
         if any('Supervised' in entry or 'Fixture' in entry for entry in production.namelist()):
             raise AssertionError('Test code leaked into the production artifact')

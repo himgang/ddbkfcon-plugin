@@ -47,7 +47,7 @@ public final class RealFixedSlotFixture extends SourceConnector {
             "config.providers", "", "exactly.once.source.support", "enabled");
     private static final List<String> SHARDS = List.of("synthetic-a", "synthetic-b");
     private static final Instant NOW = Instant.parse("2000-01-01T00:00:00Z");
-    private final DdbSourceConnector delegate = new DdbSourceConnector(RealFixedSlotFixture::evidence);
+    private final FixedSlotConnector delegate = new FixedSlotConnector(RealFixedSlotFixture::evidence);
 
     private static String commitGate() {
         return System.getProperty("ddbkfcon.fixture.checkpoint.commit.gate",
@@ -80,7 +80,7 @@ public final class RealFixedSlotFixture extends SourceConnector {
     }
     @Override public void stop() { delegate.stop(); }
     @Override public ConfigDef config() { return new ConfigDef(); }
-    @Override public String version() { return delegate.version(); }
+    @Override public String version() { return new DdbSourceConnector().version(); }
     @Override public org.apache.kafka.connect.source.ConnectorTransactionBoundaries canDefineTransactionBoundaries(
             Map<String, String> properties) {
         return org.apache.kafka.connect.source.ConnectorTransactionBoundaries.SUPPORTED;
@@ -143,7 +143,7 @@ public final class RealFixedSlotFixture extends SourceConnector {
 
     public static final class FixtureTask extends SourceTask {
         private final String instance = UUID.randomUUID().toString();
-        private volatile DdbSourceTask delegate;
+        private volatile FixedSlotTask delegate;
         private Path commitGate;
         private boolean commitPending;
         @Override public void start(Map<String, String> properties) {
@@ -199,7 +199,7 @@ public final class RealFixedSlotFixture extends SourceConnector {
             byte[] recovered = recovery ? readProgress(slot) : null;
             String checkpoint = restored;
             // Only the Connect cursor is observed; cut() still fabricates witness and authority.
-            var next = new DdbSourceTask(new SyntheticFixedSlotRuntime(slot, RealFixedSlotFixture::evidence,
+            var next = new FixedSlotTask(new SyntheticFixedSlotRuntime(slot, RealFixedSlotFixture::evidence,
                     () -> cut(slot, checkpoint, recovered), Clock.fixed(NOW, ZoneOffset.UTC),
                     gate == null ? new SyntheticReader(slot, phase == null ? null : instance, checkpoint)
                             : new BatchReader(slot, Path.of(gate), recovery)));
@@ -243,7 +243,7 @@ public final class RealFixedSlotFixture extends SourceConnector {
             delegate = null;
             if (task != null) task.stop();
         }
-        @Override public String version() { return "0.1.0-SNAPSHOT"; }
+        @Override public String version() { return new DdbSourceConnector().version(); }
     }
 
     private static Map<String, String> partition(int slot) {

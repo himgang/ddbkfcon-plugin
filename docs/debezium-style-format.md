@@ -30,14 +30,14 @@ its immutable, iteration-ordered source offset is
 position maps, not fields serialized by JsonConverter into the record key/value.
 A REMOVE produces exactly one non-null delete envelope, not a tombstone. The
 factory has no checkpoint, delivery, restart or exactly-once guarantee; the
-runtime remains fail-closed pending checkpoint safety.
+runtime does not use this method.
 
 ## Fixed-slot reader bytes
 
 `SdkFixedSlotReader` does not submit those maps directly. It writes the same key
 and value as UTF-8 JSON bytes (`EventJson`, fields in the order below) with the
 versioned `checkpoint` source offset, because binary witnesses share the
-connector's converters. A profile for this path must pin
+connector's converters. The connector requires
 `org.apache.kafka.connect.converters.ByteArrayConverter` for keys and values;
 `JsonConverter` would base64-encode the bytes. The
 [live reader fixture](../tests/connect-eos/live-reader.md) and the

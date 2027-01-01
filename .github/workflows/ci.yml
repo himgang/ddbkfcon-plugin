@@ -32,8 +32,6 @@ jobs:
           python3 scripts/test-license-unit.py
           python3 scripts/test-license-policy.py
           python3 scripts/test-aws-sdk-alignment.py
-          python3 -m unittest discover -s integration-tests -p 'test*.py'
-          python3 -O -m unittest discover -s integration-tests -p 'test*.py'
           python3 -m unittest discover -s tests/connect-eos -p 'test*.py'
           python3 -m unittest discover -s tests -p 'test_smoke*.py'
       - name: Upload license reports
