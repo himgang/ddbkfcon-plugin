@@ -46,7 +46,7 @@ import org.testng.annotations.BeforeMethod;
 import org.testng.annotations.Test;
 
 public class LedgerCoordinatorTest {
-    private static final Init INIT = new Init("ledger", new Binding("cluster", "ddb", "stream", 2, "o", "w", "l"),
+    private static final Init INIT = new Init("ledger", new Binding("cluster", "ddb", "stream", 2, "o", "w", "l", "data"),
             Instant.parse("2026-01-01T00:00:00Z"));
     private static final Deployment DEPLOYMENT = new Deployment("group", "ddb", "offsets", "stream");
 

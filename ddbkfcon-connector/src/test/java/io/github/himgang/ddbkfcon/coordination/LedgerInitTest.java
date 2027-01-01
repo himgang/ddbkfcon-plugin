@@ -40,7 +40,7 @@ public class LedgerInitTest {
     @Test
     public void bindsTheRealClusterAndTopicIds() {
         assertEquals(LedgerDeployment.bind(SETTINGS, "cluster", topics()),
-                new Binding("cluster", "ddb", "stream", 2, "id-offsets", "id-witness", "id-ledger"));
+                new Binding("cluster", "ddb", "stream", 2, "id-offsets", "id-witness", "id-ledger", "data"));
     }
 
     @Test

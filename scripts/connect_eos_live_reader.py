@@ -90,9 +90,9 @@ def check_witnesses(rows, batches):
         raise AssertionError(f'Unexpected witness records: {rows!r}')
 
 
-def stage(root, kafka, work, run, name=NAME, fixture='LiveReaderFixture'):
+def stage(root, kafka, work, run, name=NAME, fixture='LiveReaderFixture', connector=None):
     plugins = work / 'plugins'
-    build(root, kafka, plugins / name, name=f'io.github.himgang.ddbkfcon.connector.{fixture}', jar='live-fixture.jar',
+    build(root, kafka, plugins / name, name=connector or f'io.github.himgang.ddbkfcon.connector.{fixture}', jar='live-fixture.jar',
           sources=[Path(root) / f'tests/connect-eos/{fixture}.java'], link=True, run=run)
     return plugins
 

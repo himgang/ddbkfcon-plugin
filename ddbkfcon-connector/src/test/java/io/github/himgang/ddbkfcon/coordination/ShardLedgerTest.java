@@ -33,7 +33,7 @@ import org.testng.annotations.Test;
 public class ShardLedgerTest {
     private static final Shard SHARD = new Shard("stream", "shard");
     private static final Shard CHILD = new Shard("stream", "child");
-    private static final Binding BINDING = new Binding("cluster", "ddb", "stream", 2, "offsets-id", "witness-id", "ledger-id");
+    private static final Binding BINDING = new Binding("cluster", "ddb", "stream", 2, "offsets-id", "witness-id", "ledger-id", "data");
     private static final Instant T0 = Instant.EPOCH;
     private static final Init INIT = new Init("ledger-1", BINDING, T0);
 
@@ -118,13 +118,19 @@ public class ShardLedgerTest {
         assertRejected("no init record", () -> admit(null, "ledger-1", BINDING));
         assertRejected("different ledger", () -> admit(INIT, "ledger-2", BINDING));
         assertRejected("different ledger", () -> admit(INIT, null, BINDING));
-        assertRejected("cluster", () -> admit(INIT, "ledger-1", new Binding("x", "ddb", "stream", 2, "offsets-id", "witness-id", "ledger-id")));
-        assertRejected("connector name", () -> admit(INIT, "ledger-1", new Binding("cluster", "x", "stream", 2, "offsets-id", "witness-id", "ledger-id")));
-        assertRejected("stream", () -> admit(INIT, "ledger-1", new Binding("cluster", "ddb", "x", 2, "offsets-id", "witness-id", "ledger-id")));
-        assertRejected("slot count", () -> admit(INIT, "ledger-1", new Binding("cluster", "ddb", "stream", 3, "offsets-id", "witness-id", "ledger-id")));
-        assertRejected("offset topic", () -> admit(INIT, "ledger-1", new Binding("cluster", "ddb", "stream", 2, "x", "witness-id", "ledger-id")));
-        assertRejected("witness topic", () -> admit(INIT, "ledger-1", new Binding("cluster", "ddb", "stream", 2, "offsets-id", "x", "ledger-id")));
-        assertRejected("ledger topic", () -> admit(INIT, "ledger-1", new Binding("cluster", "ddb", "stream", 2, "offsets-id", "witness-id", "x")));
+        assertRejected("cluster", () -> admit(INIT, "ledger-1", new Binding("x", "ddb", "stream", 2, "offsets-id", "witness-id", "ledger-id", "data")));
+        assertRejected("connector name", () -> admit(INIT, "ledger-1", new Binding("cluster", "x", "stream", 2, "offsets-id", "witness-id", "ledger-id", "data")));
+        assertRejected("stream", () -> admit(INIT, "ledger-1", new Binding("cluster", "ddb", "x", 2, "offsets-id", "witness-id", "ledger-id", "data")));
+        assertRejected("slot count", () -> admit(INIT, "ledger-1", new Binding("cluster", "ddb", "stream", 3, "offsets-id", "witness-id", "ledger-id", "data")));
+        assertRejected("offset topic", () -> admit(INIT, "ledger-1", new Binding("cluster", "ddb", "stream", 2, "x", "witness-id", "ledger-id", "data")));
+        assertRejected("witness topic", () -> admit(INIT, "ledger-1", new Binding("cluster", "ddb", "stream", 2, "offsets-id", "x", "ledger-id", "data")));
+        assertRejected("ledger topic", () -> admit(INIT, "ledger-1", new Binding("cluster", "ddb", "stream", 2, "offsets-id", "witness-id", "x", "data")));
+        assertRejected("output topic", () -> admit(INIT, "ledger-1", new Binding("cluster", "ddb", "stream", 2, "offsets-id", "witness-id", "ledger-id", "x")));
+        assertRejected("blank identity", () -> new Binding("cluster", "ddb", "stream", 2, "", "witness-id", "ledger-id", "data"));
+        // A configuration without a ledger ID is checked for everything else.
+        admit(INIT, BINDING);
+        assertRejected("no init record", () -> admit(null, BINDING));
+        assertRejected("slot count", () -> admit(INIT, new Binding("cluster", "ddb", "stream", 1, "offsets-id", "witness-id", "ledger-id", "data")));
     }
 
     @Test
@@ -159,6 +165,11 @@ public class ShardLedgerTest {
     @Test
     public void recordsRoundTrip() {
         assertEquals(ShardLedgerCodec.decodeInit(ShardLedgerCodec.encodeInit(INIT)), INIT);
+        var latest = new Init("ledger-1", BINDING, T0, InitialPosition.LATEST);
+        assertEquals(ShardLedgerCodec.decodeInit(ShardLedgerCodec.encodeInit(latest)), latest);
+        var since = plan(latest, Map.of(), SHARD, 1, null, latest.start(), T0, 1);
+        assertEquals(since.start(), new CreatedSince(T0.minus(Init.LATEST_MARGIN)));
+        assertEquals(ShardLedgerCodec.decodeEntry(ShardLedgerCodec.encodeEntry(since), SHARD), since);
         var exactChild = plan(INIT, Map.of(SHARD, FINISHED), CHILD, 0, "shard", new ExactSequence("seq-9"), T0, 7);
         for (var entry : List.of(PLANNED, STARTED, FINISHED, exactChild)) {
             assertEquals(ShardLedgerCodec.decodeEntry(ShardLedgerCodec.encodeEntry(entry), entry.shard()), entry);

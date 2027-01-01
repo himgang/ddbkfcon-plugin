@@ -17,6 +17,13 @@ from free_port import free_port
 NAME = 'ledger-rollover'
 TOPIC, WITNESS, OFFSETS, LEDGER = (f'{NAME}-{kind}' for kind in ('output', 'witness', 'offsets', 'ledger'))
 CLASS = 'io.github.himgang.ddbkfcon.connector.LedgerRolloverFixture'
+# The same plugin started from its configuration alone, as the public connector will be.
+BYTES = 'org.apache.kafka.connect.converters.ByteArrayConverter'
+OWN = {'witness': f'{NAME}-ddbkfcon-witness', 'ledger': f'{NAME}-ddbkfcon-ledger'}
+CONFIGURED = {'name': NAME, 'connector.class': CLASS + '$Configured', 'tasks.max': '2', 'stream.arn': STREAM, 'topic': TOPIC,
+              'exactly.once.support': 'required', 'key.converter': BYTES, 'value.converter': BYTES,
+              'producer.override.max.request.size': str(8 << 20), 'topic.creation.default.partitions': '1',
+              'topic.creation.default.replication.factor': '1', 'topic.creation.default.max.message.bytes': str(8 << 20)}
 CONFIG = {'name': NAME, 'connector.class': CLASS, 'tasks.max': '2', 'transforms': '', 'errors.tolerance': 'none',
           'exactly.once.support': 'required', 'transaction.boundary': 'poll', 'stream.arn': STREAM,
           'topic': TOPIC, 'witness.topic': WITNESS, 'ledger.topic': LEDGER}
@@ -133,17 +140,56 @@ topic.creation.enable=false
                            approval=approval)
 
 
-def exercise(root, kafka, work, broker, cluster, spawn, run, exited, broker_process, *, frozen=False):
+def deploy_configured(kafka, work, bootstrap, plugins, run):
+    """A worker as an existing Connect cluster might run it: its own converters and message size, and no prepared topics."""
+    port, second_port = free_port(), free_port()
+    properties = work / 'worker.properties'
+    properties.write_text(f'''bootstrap.servers={bootstrap}
+group.id={NAME}-group
+config.storage.topic={NAME}-configs
+offset.storage.topic={OFFSETS}
+status.storage.topic={NAME}-status
+config.storage.replication.factor=1
+offset.storage.replication.factor=1
+status.storage.replication.factor=1
+offset.storage.partitions=1
+status.storage.partitions=1
+key.converter=org.apache.kafka.connect.json.JsonConverter
+value.converter=org.apache.kafka.connect.json.JsonConverter
+exactly.once.source.support=enabled
+listeners=http://127.0.0.1:{port}
+rest.advertised.host.name=127.0.0.1
+plugin.path={plugins}
+plugin.discovery=service_load
+scheduled.rebalance.max.delay.ms=2000
+''')
+
+    def java(main, *args):
+        output = work / 'java.out'
+        with output.open('w') as stream:
+            run(['timeout', '-k', '5s', '60s', 'java', '-cp', f'{kafka}/libs/*:{plugins / NAME}/*',
+                 'io.github.himgang.ddbkfcon.' + main, *args], stdout=stream)
+        return output.read_text().splitlines()
+
+    return SimpleNamespace(properties=properties, port=port, second_port=second_port, java=java,
+                           approved={**CONFIGURED, 'internal.kafka.bootstrap.servers': bootstrap})
+
+
+def exercise(root, kafka, work, broker, cluster, spawn, run, exited, broker_process, *, frozen=False, configured=False):
     work = Path(work).resolve()
     bootstrap = f'127.0.0.1:{broker}'
-    plugins = stage(root, kafka, work, run, NAME, 'LedgerRolloverFixture')
-    deployed = deploy(kafka, work, bootstrap, cluster, plugins, CONFIG, run)
+    service = CONFIGURED['connector.class'] if configured else None
+    plugins = stage(root, kafka, work, run, NAME, 'LedgerRolloverFixture', service)
+    deployed = (deploy_configured(kafka, work, bootstrap, plugins, run) if configured
+                else deploy(kafka, work, bootstrap, cluster, plugins, CONFIG, run))
     properties, port, second_port, java = deployed.properties, deployed.port, deployed.second_port, deployed.java
-    ledger_id = deployed.approved['ledger.id']
+    ledger_id = deployed.approved.get('ledger.id', 'configured')
+    WITNESS = OWN['witness'] if configured else globals()['WITNESS']
     gates = work / 'gates'
     gates.mkdir()
     env = {k: v for k, v in worker_environment(os.environ).items() if not k.startswith('DDBKFCON_')}
-    created = int(time.time() * 1000)
+    # The ledger begins at the first start, which here comes later. Changes must be newer for their time to count.
+    created = int(time.time() * 1000) + (60_000 if configured else 0)
     env |= {'DDBKFCON_LIVE_DIR': str(gates), 'DDBKFCON_LIVE_CREATED': str(created)}
 
     def ledger(action='read'):
@@ -229,13 +275,14 @@ def exercise(root, kafka, work, broker, cluster, spawn, run, exited, broker_proc
         raise AssertionError(f'Unexpected worker identity: {info!r}')
     request('/connectors', 'POST', {'name': NAME, 'config': deployed.approved}, timeout=60)
     wait(lambda: running() and assignments() == (A, B), 'discovered roots in task configs')
+    a, b = ('0', 'STARTED', '1', 'null'), ('1', 'STARTED', '1', 'null')
+    # First, because reading an output topic that Connect has not created yet could create it.
+    wait(lambda: running() and ledger() == {A: a, B: b}, 'both roots STARTED in the ledger')
     wait(lambda: running() and counts() == {A: 2, B: 2}, 'first records of both roots')
     large = [json.loads(value) for _, value in read(TOPIC) if len(value) > 1 << 20]
     if len(large) != 1 or any(large[0][image]['pad']['data'] != '\x01' * LARGE for image in ('before', 'after')):
         raise AssertionError('The large event was lost or changed')
     print('LARGE: an event with two 400 KB images was committed intact', flush=True)
-    a, b = ('0', 'STARTED', '1', 'null'), ('1', 'STARTED', '1', 'null')
-    wait(lambda: ledger() == {A: a, B: b}, 'both roots STARTED in the ledger')
     print('ROLLOVER: first discovery planned and started both roots', flush=True)
 
     if frozen:

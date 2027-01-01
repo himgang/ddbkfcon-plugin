@@ -77,10 +77,17 @@ final class LedgerCoordinator implements AutoCloseable {
     /** Takes over the ledger and records progress made since it was last open, before any task is configured. */
     static LedgerCoordinator open(Map<String, ?> clientSettings, LedgerDeployment.Settings settings, String ledgerId,
                                   DynamoDbStreamsClient streams, ConnectorContext context) {
+        return open(clientSettings, settings, () -> LedgerDeployment.open(clientSettings, settings, ledgerId, TIMEOUT),
+                streams, context);
+    }
+
+    static LedgerCoordinator open(Map<String, ?> clientSettings, LedgerDeployment.Settings settings,
+                                  Supplier<ShardLedgerStore> takeover, DynamoDbStreamsClient streams,
+                                  ConnectorContext context) {
         var tail = WitnessTail.open(clientSettings, settings.witnessTopic());
         ShardLedgerStore store = null;
         try {
-            store = LedgerDeployment.open(clientSettings, settings, ledgerId, TIMEOUT);
+            store = takeover.get();
             var opened = store;
             var coordinator = new LedgerCoordinator(new Ledger() {
                 @Override public Init init() { return opened.init(); }

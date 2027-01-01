@@ -16,6 +16,7 @@ package io.github.himgang.ddbkfcon.connector;
 import io.github.himgang.ddbkfcon.ConnectSourceRecordFactory;
 import io.github.himgang.ddbkfcon.EventJson;
 import io.github.himgang.ddbkfcon.connector.StartingPositionVerifier.Baseline;
+import io.github.himgang.ddbkfcon.connector.StartingPositionVerifier.CreatedSince;
 import io.github.himgang.ddbkfcon.connector.StartingPositionVerifier.Cut;
 import io.github.himgang.ddbkfcon.connector.StartingPositionVerifier.Horizon;
 import io.github.himgang.ddbkfcon.connector.StartingPositionVerifier.Recovery;
@@ -182,7 +183,7 @@ final class SdkFixedSlotReader {
 
     private List<SourceRecord> read(Cut cut, GetShardIteratorRequest request, long generation, Instant unreadSince,
             ShardState state) {
-        final StreamsPageDecoder.RecordsPage page;
+        StreamsPageDecoder.RecordsPage page;
         try {
             page = readWithRenewal(request, state.continuation);
         } catch (TransientFailure failure) {
@@ -204,6 +205,18 @@ final class SdkFixedSlotReader {
                 if (data == null || !baseline.inclusiveSequence().equals(data.sequenceNumber())) {
                     throw missingHistory(null);
                 }
+            }
+        }
+        if (cut.position() instanceof CreatedSince since && !page.records().isEmpty()) {
+            int old = 0;
+            // Only leading changes: once one is new enough, nothing after it is skipped.
+            while (old < page.records().size() && createdBefore(page.records().get(old), since.time())) old++;
+            page = new StreamsPageDecoder.RecordsPage(page.records().subList(old, page.records().size()),
+                    page.nextIterator(), page.recordsPresent());
+            if (page.records().isEmpty() && page.nextIterator() != null) {
+                state.continuation = page.nextIterator();
+                state.due = timer.nanoTime();
+                return List.of();
             }
         }
         if (page.records().isEmpty() && page.nextIterator() != null) {
@@ -256,6 +269,11 @@ final class SdkFixedSlotReader {
         return records;
     }
 
+    private static boolean createdBefore(software.amazon.awssdk.services.dynamodb.model.Record record, Instant time) {
+        var created = record.dynamodb() == null ? null : record.dynamodb().approximateCreationDateTime();
+        return created != null && created.isBefore(time);
+    }
+
     private void pause(long nanos) {
         try {
             timer.sleep(Math.clamp(nanos, TimeUnit.MILLISECONDS.toNanos(1), MAX_SLEEP_NANOS));
@@ -270,7 +288,7 @@ final class SdkFixedSlotReader {
         if (cut.position() instanceof Baseline baseline) {
             return ShardIteratorRequestFactory.startAtExactSequence(partition, baseline.inclusiveSequence());
         }
-        if (cut.position() == Horizon.INSTANCE) return ShardIteratorRequestFactory.startAtTrimHorizon(partition);
+        if (cut.position() == Horizon.INSTANCE || cut.position() instanceof CreatedSince) return ShardIteratorRequestFactory.startAtTrimHorizon(partition);
         if (cut.position() instanceof Recovery recovery && recovery.checkpoint().kind() == Kind.PROGRESS
                 && recovery.checkpoint().position() instanceof Sequence sequence) {
             return ShardIteratorRequestFactory.resumeAfter(partition, new SourcePositionCodec.Offset(sequence.exact()));

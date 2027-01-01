@@ -26,6 +26,7 @@ import java.util.Collection;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.function.Supplier;
 import org.apache.kafka.clients.consumer.Consumer;
 import org.apache.kafka.clients.consumer.ConsumerRecord;
 import org.apache.kafka.clients.producer.KafkaProducer;
@@ -103,6 +104,32 @@ public final class ShardLedgerStore implements AutoCloseable {
         return new ShardLedgerStore(producer, topic, read(committed, uncommitted, topic, ledgerId, actual, timeout));
     }
 
+    /** Takes over as {@link #open} does. A ledger that never committed a record is initialized with what
+     * {@code firstStart} returns; it must throw unless this really is a first start. It runs after every earlier
+     * writer was fenced, so two instances cannot both initialize the ledger. */
+    public static ShardLedgerStore openOrInitialize(Map<String, ?> clientSettings, String topic, Binding actual,
+                                                    Supplier<Init> firstStart, Duration timeout) {
+        var producer = producer(clientSettings, topic);
+        try (var committed = StoredCheckpointReader.consumer(clientSettings, "read_committed");
+                var uncommitted = StoredCheckpointReader.consumer(clientSettings, "read_uncommitted")) {
+            return openOrInitialize(producer, committed, uncommitted, topic, actual, firstStart, timeout);
+        } catch (RuntimeException failure) {
+            producer.close(CLOSE);
+            throw failure;
+        }
+    }
+
+    static ShardLedgerStore openOrInitialize(Producer<byte[], byte[]> producer, Consumer<byte[], byte[]> committed,
+                                             Consumer<byte[], byte[]> uncommitted, String topic, Binding actual,
+                                             Supplier<Init> firstStart, Duration timeout) {
+        producer.initTransactions();
+        var found = scan(committed, uncommitted, topic, timeout);
+        if (found.init() != null) return new ShardLedgerStore(producer, topic, admit(found, actual));
+        var init = firstStart.get();
+        send(producer, topic, Map.of(ByteBuffer.wrap(ShardLedgerCodec.initKey()), ShardLedgerCodec.encodeInit(init)));
+        return new ShardLedgerStore(producer, topic, admit(new Contents(init, new HashMap<>()), actual));
+    }
+
     /** Read-only view for tasks. Takes nothing over, so it can be superseded as soon as it returns. */
     public static Map<Shard, Entry> read(Map<String, ?> clientSettings, String topic, String ledgerId, Binding actual,
                                          Duration timeout) {
@@ -112,10 +139,31 @@ public final class ShardLedgerStore implements AutoCloseable {
         }
     }
 
-    /** Reads up to the end of the log, including any open transaction, and fails if that transaction does not
-     * finish in time. The ledger has one writer with short transactions, so there is no per-shard exception. */
+    /** As above, for a connector configuration that does not name a ledger. */
+    public static Map<Shard, Entry> read(Map<String, ?> clientSettings, String topic, Binding actual, Duration timeout) {
+        try (var committed = StoredCheckpointReader.consumer(clientSettings, "read_committed");
+                var uncommitted = StoredCheckpointReader.consumer(clientSettings, "read_uncommitted")) {
+            return Map.copyOf(admit(scan(committed, uncommitted, topic, timeout), actual).entries());
+        }
+    }
+
     static Contents read(Consumer<byte[], byte[]> committed, Consumer<byte[], byte[]> uncommitted, String topic,
                          String ledgerId, Binding actual, Duration timeout) {
+        var found = scan(committed, uncommitted, topic, timeout);
+        ShardLedger.admit(found.init(), ledgerId, actual);
+        return admit(found, actual);
+    }
+
+    private static Contents admit(Contents found, Binding actual) {
+        ShardLedger.admit(found.init(), actual);
+        found.entries().values().forEach(entry -> checkScope(found.init(), entry));
+        return found;
+    }
+
+    /** Reads up to the end of the log, including any open transaction, and fails if that transaction does not
+     * finish in time. The ledger has one writer with short transactions, so there is no per-shard exception. */
+    private static Contents scan(Consumer<byte[], byte[]> committed, Consumer<byte[], byte[]> uncommitted,
+                                 String topic, Duration timeout) {
         long deadline = System.nanoTime() + timeout.toNanos();
         var partition = partition(committed, topic);
         var assignment = List.of(partition);
@@ -139,8 +187,6 @@ public final class ShardLedgerStore implements AutoCloseable {
                 }
             }
         }
-        ShardLedger.admit(init, ledgerId, actual);
-        for (var shard : entries.keySet()) checkScope(init, entries.get(shard));
         return new Contents(init, entries);
     }
 

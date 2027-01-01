@@ -129,7 +129,11 @@ final class LedgerSlot implements SyntheticFixedSlotRuntime.ExactEvidence {
             throw new ConnectException("Cannot continue shard " + shard.shardId() + ": " + outcome.reason());
         }
         StartPosition position = outcome.anchor() instanceof Head head ? new Recovery(head.latest().checkpoint())
-                : entry.start() instanceof ExactSequence exact ? new Baseline(exact.sequence()) : Horizon.INSTANCE;
+                : switch (entry.start()) {
+                    case ExactSequence exact -> new Baseline(exact.sequence());
+                    case ShardLedger.CreatedSince since -> new StartingPositionVerifier.CreatedSince(since.time());
+                    case ShardLedger.TrimHorizon ignored -> Horizon.INSTANCE;
+                };
         var cut = new Cut(shard, UUID.randomUUID().toString(), position);
         // Fencing comes from Connect's per-task transactional ID, visibility from the stored-state reader, and
         // lineage from the ledger, which plans a shard only after its parent finished. The age check below

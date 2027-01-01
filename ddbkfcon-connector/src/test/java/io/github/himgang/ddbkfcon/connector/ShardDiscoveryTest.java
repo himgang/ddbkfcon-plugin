@@ -44,7 +44,7 @@ import software.amazon.awssdk.services.dynamodb.model.ThrottlingException;
 import software.amazon.awssdk.services.dynamodb.streams.DynamoDbStreamsClient;
 
 public class ShardDiscoveryTest {
-    private static final Init INIT = new Init("ledger", new Binding("cluster", "ddb", "stream", 2, "o", "w", "l"),
+    private static final Init INIT = new Init("ledger", new Binding("cluster", "ddb", "stream", 2, "o", "w", "l", "data"),
             Instant.parse("2026-01-01T00:00:00Z"));
     private int epoch;
 
