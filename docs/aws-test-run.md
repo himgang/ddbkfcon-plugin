@@ -1,6 +1,6 @@
 # Running the AWS test
 
-**Not approved to run.** This is the exact sequence for the [proposed AWS test](design-review.md#proposed-aws-test). It has run only against DynamoDB Local, with short steps. Read [the setup and cost](aws-test-setup.md) first.
+**It ran once, in December 2026: see the [results](aws-test-results.md). Running it again needs the owner's approval.** This is the exact sequence for the [AWS test](design-review.md#proposed-aws-test). Read [the setup and cost](aws-test-setup.md) first.
 
 `scripts/aws_test_run.py` runs Kafka and the connector on this machine, on loopback only. It keeps everything in one directory and never deletes it.
 

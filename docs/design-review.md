@@ -50,7 +50,7 @@ The plugin that joins these parts now exists as a [separate supervised build](su
 
 ## Proposed AWS test
 
-**Needs explicit approval. Nothing here has been run.**
+**This ran once, in December 2026, and passed: see the [results](aws-test-results.md). Running it again needs explicit approval.**
 
 **Resources:** one new table with no real data, provisioned within DynamoDB's free tier ([setup and cost](aws-test-setup.md)), its stream with new and old images, and two IAM roles. The connector's role allows only `DescribeStream`, `GetShardIterator` and `GetRecords` on that stream. A separate writer role can write only to that table. Everything is deleted afterwards. Kafka and Connect run on this machine.
 

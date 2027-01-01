@@ -1,6 +1,6 @@
 # Supervised plugin for the AWS test
 
-**Not a release, and not approved to run against AWS.** The test itself, its pass conditions and its stop conditions are in the [design review](design-review.md#proposed-aws-test). Each run needs the owner's explicit approval.
+**Not a release.** It ran against AWS once, with [these results](aws-test-results.md). The test itself, its pass conditions and its stop conditions are in the [design review](design-review.md#proposed-aws-test). Each run needs the owner's explicit approval.
 
 The published connector refuses to start. This separate plugin, `supervised/SupervisedSource.java`, joins the same parts so that they can run. It is built by hand and never enters the published artifact.
 
