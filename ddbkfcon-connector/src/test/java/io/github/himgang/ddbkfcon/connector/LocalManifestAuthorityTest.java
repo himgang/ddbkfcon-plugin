@@ -105,7 +105,7 @@ public class LocalManifestAuthorityTest {
         assertThrows(ConnectException.class, () -> disabled.start(CONNECTOR));
         assertThrows(ConnectException.class, () -> disabled.taskConfigs(2));
         var disabledTask = new DdbSourceTask();
-        assertThrows(ConnectException.class, () -> disabledTask.start(plan.configs().getFirst()));
+        assertThrows(ConnectException.class, () -> disabledTask.start(plan.configs().get(0)));
         assertThrows(ConnectException.class, disabledTask::poll);
         assertEquals(plan.configs().stream().map(c -> c.get("assigned.shards")).toList(), List.of("a", "b"));
 
@@ -135,8 +135,8 @@ public class LocalManifestAuthorityTest {
             assertEquals(calls.size(), slot, "start must not read");
             var records = task.poll();
             assertEquals(records.size(), 1);
-            assertEquals(records.getFirst().sourcePartition(), Map.of("shard", checkpoint.shard().shardId()));
-            assertEquals(records.getFirst().value(), ((Sequence) checkpoint.position()).exact());
+            assertEquals(records.get(0).sourcePartition(), Map.of("shard", checkpoint.shard().shardId()));
+            assertEquals(records.get(0).value(), ((Sequence) checkpoint.position()).exact());
             task.stop();
             assertThrows(ConnectException.class, task::poll);
         }
@@ -163,7 +163,7 @@ public class LocalManifestAuthorityTest {
         rejectPoll(task(reopened, allShards, NEXT, 1, shardB, readsB, authorityB, now, retention, forbidden),
                 reopened.recover(allShards).configs().get(1));
         var missing = task(reopened, allShards, NEXT, 0, shardA, readsA, authorityA, now, retention, forbidden);
-        missing.start(reopened.recover(allShards).configs().getFirst());
+        missing.start(reopened.recover(allShards).configs().get(0));
         Files.delete(store.resolve("manifest"));
         assertThrows(ConnectException.class, missing::poll);
     }
@@ -245,7 +245,8 @@ public class LocalManifestAuthorityTest {
         assertEquals(a.recover(Set.of()), first);
         var ready = new CountDownLatch(2);
         var start = new CountDownLatch(1);
-        try (var pool = Executors.newFixedThreadPool(2)) {
+        var pool = Executors.newFixedThreadPool(2);
+        try {
             var contenders = List.of(NEXT, manifest(2, List.of("a", "c"), List.of("b")));
             var results = contenders.stream().map(proposal -> pool.submit(() -> {
                 ready.countDown();
@@ -262,6 +263,8 @@ public class LocalManifestAuthorityTest {
             var right = results.get(1).get(5, TimeUnit.SECONDS);
             assertTrue((left == null) != (right == null));
             assertEquals(restarted().recover(Set.of("c")), left == null ? right : left);
+        } finally {
+            pool.shutdownNow();
         }
     }
 

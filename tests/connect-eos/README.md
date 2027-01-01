@@ -5,7 +5,7 @@
 When unprivileged `unshare` is unavailable, use a local Linux Docker Engine and a trusted, pre-pulled image with Python 3, Bash, coreutils and a glibc compatible with the mounted JDK (tested with `python:3.12-slim-bookworm`). Run as a non-root user with Docker access:
 
 ```sh
-export JAVA_HOME=/path/to/jdk-25 KAFKA_HOME=/path/to/kafka_2.13-3.9.1
+export JAVA_HOME=/path/to/jdk-17 KAFKA_HOME=/path/to/kafka_2.13-3.9.1
 export PATH="$JAVA_HOME/bin:/path/to/maven/bin:$PATH"
 export CONNECT_EOS_M2=/path/to/offline-maven-repository
 export CONNECT_EOS_DOCKER_IMAGE=python:3.12-slim-bookworm

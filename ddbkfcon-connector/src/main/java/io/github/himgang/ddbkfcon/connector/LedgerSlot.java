@@ -122,11 +122,11 @@ final class LedgerSlot implements SyntheticFixedSlotRuntime.ExactEvidence {
 
     /** Where a shard with no saved progress begins. */
     static StartPosition start(Entry entry) {
-        return switch (entry.start()) {
-            case ExactSequence exact -> new Baseline(exact.sequence());
-            case ShardLedger.CreatedSince since -> new StartingPositionVerifier.CreatedSince(since.time());
-            case ShardLedger.TrimHorizon ignored -> Horizon.INSTANCE;
-        };
+        var start = entry.start();
+        if (start instanceof ExactSequence exact) return new Baseline(exact.sequence());
+        if (start instanceof ShardLedger.CreatedSince since) return new StartingPositionVerifier.CreatedSince(since.time());
+        if (start instanceof ShardLedger.TrimHorizon) return Horizon.INSTANCE;
+        throw new IllegalStateException("unknown start: " + start);
     }
 
     private SyntheticFixedSlotRuntime.ExactShard shard(Shard shard, Entry entry, Observation observed) {

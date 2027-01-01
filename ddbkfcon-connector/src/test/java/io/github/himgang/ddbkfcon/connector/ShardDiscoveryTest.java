@@ -85,7 +85,7 @@ public class ShardDiscoveryTest {
         var later = List.of(shard("c", "a"));
         var ready = plan(ledger, later, later).ready();
         assertEquals(ids(ready), List.of("c"));
-        assertEquals(ready.getFirst().parentShardId(), "a");
+        assertEquals(ready.get(0).parentShardId(), "a");
     }
 
     @Test
@@ -100,10 +100,10 @@ public class ShardDiscoveryTest {
                 ShardLedger.advance(entry, new Mark(0, 1, end, created.plusSeconds(60))));
         for (var expected : Map.of(30, 60, 90, 90).entrySet()) {
             var child = ShardDiscovery.plan(INIT, ledger, listing(listing), listing(listing),
-                    Map.of("a", created.plusSeconds(expected.getKey())), 5).ready().getFirst();
+                    Map.of("a", created.plusSeconds(expected.getKey())), 5).ready().get(0);
             assertEquals(child.unreadSince(), created.plusSeconds(expected.getValue()));
         }
-        assertEquals(plan(ledger, listing, listing).ready().getFirst().unreadSince(), created.plusSeconds(60));
+        assertEquals(plan(ledger, listing, listing).ready().get(0).unreadSince(), created.plusSeconds(60));
     }
 
     @Test

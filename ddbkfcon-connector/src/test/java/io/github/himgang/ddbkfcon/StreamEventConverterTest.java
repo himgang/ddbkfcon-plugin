@@ -48,7 +48,7 @@ public class StreamEventConverterTest {
         assertEquals("AQI=", image.get("binary").data());
         assertEquals(List.of("AQI="), image.get("bs").data());
         var list = (List<?>) image.get("nested").data();
-        var nested = (Map<?, ?>) ((StreamEventConverter.Value) list.getFirst()).data();
+        var nested = (Map<?, ?>) ((StreamEventConverter.Value) list.get(0)).data();
         assertEquals("123456789012345678901234567890.00100", ((StreamEventConverter.Value) nested.get("n")).data());
         assertEquals(List.of("1.00", "2"), image.get("ns").data());
         assertThrows(UnsupportedOperationException.class, () -> image.clear());

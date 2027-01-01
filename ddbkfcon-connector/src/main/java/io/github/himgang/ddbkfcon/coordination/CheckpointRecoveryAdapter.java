@@ -84,10 +84,14 @@ public final class CheckpointRecoveryAdapter {
     }
 
     public static CheckpointWireCodec.Checkpoint toWire(Checkpoint model) {
-        var position = switch (model.position()) {
-            case Sequence sequence -> new CheckpointWireCodec.Sequence(sequence.exact());
-            case EmptyPrefix ignored -> CheckpointWireCodec.EmptyPrefix.INSTANCE;
-        };
+        final CheckpointWireCodec.Position position;
+        if (model.position() instanceof Sequence sequence) {
+            position = new CheckpointWireCodec.Sequence(sequence.exact());
+        } else if (model.position() == EmptyPrefix.INSTANCE) {
+            position = CheckpointWireCodec.EmptyPrefix.INSTANCE;
+        } else {
+            throw new IllegalArgumentException("unknown position");
+        }
         return new CheckpointWireCodec.Checkpoint(model.version(), new CheckpointWireCodec.Shard(
                 model.shard().streamIncarnation(), model.shard().shardId()), position, model.batchId(),
                 model.assignmentGeneration(), CheckpointWireCodec.Kind.valueOf(model.kind().name()));
@@ -158,10 +162,14 @@ public final class CheckpointRecoveryAdapter {
     }
 
     static Checkpoint toModel(CheckpointWireCodec.Checkpoint wire, Shard shard) {
-        Position position = switch (wire.position()) {
-            case CheckpointWireCodec.Sequence sequence -> new Sequence(sequence.exact());
-            case CheckpointWireCodec.EmptyPrefix ignored -> EmptyPrefix.INSTANCE;
-        };
+        final Position position;
+        if (wire.position() instanceof CheckpointWireCodec.Sequence sequence) {
+            position = new Sequence(sequence.exact());
+        } else if (wire.position() == CheckpointWireCodec.EmptyPrefix.INSTANCE) {
+            position = EmptyPrefix.INSTANCE;
+        } else {
+            throw new IllegalArgumentException("unknown position");
+        }
         Kind kind = switch (wire.kind()) {
             case PROGRESS -> Kind.PROGRESS;
             case SHARD_END -> Kind.SHARD_END;

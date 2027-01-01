@@ -47,15 +47,14 @@ public final class StartingPositionVerifier {
                                 BoundEvidence supplied) {
         var decision = decide(requested, now, targetReads, parentReads, supplied);
         if (decision == null) return Action.HALT;
-        return switch (requested.position()) {
-            case Baseline baseline -> text(baseline.inclusiveSequence()) && decision.action() == Action.START
-                    ? Action.START : Action.HALT;
-            case Horizon ignored -> decision.action() == Action.START ? Action.START : Action.HALT;
-            case CreatedSince ignored -> decision.action() == Action.START ? Action.START : Action.HALT;
-            case Recovery recovery -> decision.action() == Action.RESUME && decision.checkpoint().equals(recovery.checkpoint())
+        var position = requested.position();
+        if (position instanceof Recovery recovery) {
+            return decision.action() == Action.RESUME && decision.checkpoint().equals(recovery.checkpoint())
                     ? Action.RESUME : Action.HALT;
-            case null -> Action.HALT;
-        };
+        }
+        boolean canStart = position instanceof Baseline baseline ? text(baseline.inclusiveSequence())
+                : position instanceof Horizon || position instanceof CreatedSince;
+        return canStart && decision.action() == Action.START ? Action.START : Action.HALT;
     }
 
     /** True only for the exact reconciled terminal checkpoint under the same evidence rules as

@@ -73,18 +73,17 @@ public final class FixedSlotOwnershipValidator {
         if (proposed.generation() != authorization.expectedGeneration())
             throw new IllegalArgumentException("unauthorized generation");
         var expectedShards = new HashSet<>(discoveredShards);
-        switch (authorization) {
-            case PublishedHead head -> {
-                if (!head.manifest().equals(proposed))
-                    throw new IllegalArgumentException("manifest differs from published head");
-                expectedShards.addAll(candidate.owners().keySet());
-            }
-            case Continuation continuation -> expectedShards.addAll(checkContinuation(proposed, candidate,
-                    continuation.prior()));
-            case FreshStart fresh -> {
-                if (!proposed.deployment().equals(fresh.deployment()) || !candidate.slots().equals(fresh.slots()))
-                    throw new IllegalArgumentException("fresh authorization does not match deployment or slots");
-            }
+        if (authorization instanceof PublishedHead head) {
+            if (!head.manifest().equals(proposed))
+                throw new IllegalArgumentException("manifest differs from published head");
+            expectedShards.addAll(candidate.owners().keySet());
+        } else if (authorization instanceof Continuation continuation) {
+            expectedShards.addAll(checkContinuation(proposed, candidate, continuation.prior()));
+        } else if (authorization instanceof FreshStart fresh) {
+            if (!proposed.deployment().equals(fresh.deployment()) || !candidate.slots().equals(fresh.slots()))
+                throw new IllegalArgumentException("fresh authorization does not match deployment or slots");
+        } else {
+            throw new IllegalArgumentException("unknown authorization");
         }
         if (!expectedShards.equals(candidate.owners().keySet()))
             throw new IllegalArgumentException("manifest does not cover exactly the known shards");

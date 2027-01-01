@@ -128,7 +128,7 @@ public class StartupConfigTest {
             var result = new HashMap<Map<String, String>, Map<String, Object>>();
             List<Map<String, String>> partitions = new ArrayList<>(call.getArgument(0));
             partitions.forEach(partition -> result.put(partition, null));
-            if (partitions.size() == 2) result.put(partitions.getLast(), Map.of("checkpoint", "x"));
+            if (partitions.size() == 2) result.put(partitions.get(partitions.size() - 1), Map.of("checkpoint", "x"));
             return result;
         });
         ConfiguredSource.requireNoOffsets(offsets, ARN, List.of("one"));

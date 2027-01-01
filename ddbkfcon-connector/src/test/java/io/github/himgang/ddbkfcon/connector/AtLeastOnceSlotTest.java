@@ -80,7 +80,7 @@ public class AtLeastOnceSlotTest {
             }
         }
         // The last saved offset is the shard's end, which nothing reads again.
-        save(all.getLast());
+        save(all.get(all.size() - 1));
         int reads = stream.reads;
         assertTrue(slot(started()).poll().isEmpty());
         assertEquals(stream.reads, reads);
@@ -94,7 +94,7 @@ public class AtLeastOnceSlotTest {
         var records = batches.stream().flatMap(List::stream).toList();
         assertTrue(saved.isEmpty());
         assertEquals(records.stream().filter(record -> record.topic().equals("witness")).count(), 1);
-        assertEquals(records.getLast().topic(), "witness");
+        assertEquals(records.get(records.size() - 1).topic(), "witness");
         assertEquals(new TreeSet<>(records.stream().map(record -> record.sourceOffset().toString()).toList()).size(), RECORDS + 1);
     }
 
@@ -102,18 +102,18 @@ public class AtLeastOnceSlotTest {
     public void savedOffsetsMoveTheLedgerOnce() {
         var all = drain(slot(PLANNED));
         assertEquals(progress(PLANNED), List.of());
-        save(all.getFirst());
-        var started = progress(PLANNED).getFirst();
+        save(all.get(0));
+        var started = progress(PLANNED).get(0);
         assertEquals(started.status(), Status.STARTED);
         // Later progress, and a saved offset that moved back, change nothing.
         save(all.get(3));
         assertEquals(progress(started), List.of());
-        save(all.getFirst());
+        save(all.get(0));
         assertEquals(progress(started), List.of());
-        save(all.getLast());
-        assertEquals(progress(started).getFirst().status(), Status.FINISHED);
-        assertEquals(progress(PLANNED).getFirst().status(), Status.FINISHED);
-        assertEquals(progress(progress(started).getFirst()), List.of(), "a finished shard is not looked up again");
+        save(all.get(all.size() - 1));
+        assertEquals(progress(started).get(0).status(), Status.FINISHED);
+        assertEquals(progress(PLANNED).get(0).status(), Status.FINISHED);
+        assertEquals(progress(progress(started).get(0)), List.of(), "a finished shard is not looked up again");
     }
 
     @Test
@@ -122,12 +122,12 @@ public class AtLeastOnceSlotTest {
         for (Runnable use : List.<Runnable>of(() -> slot(started(all)), () -> progress(started(all)))) {
             saved.clear();
             assertHalts("saved offset was lost", use);
-            put(Map.of("checkpoint", all.getFirst().sourceOffset().get("checkpoint")));
+            put(Map.of("checkpoint", all.get(0).sourceOffset().get("checkpoint")));
             assertHalts("not an at-least-once offset", use);
             put(Map.of("checkpoint", "x", "unread.since", "1"));
             assertHalts("damaged", use);
         }
-        save(all.getFirst());
+        save(all.get(0));
         var later = ShardLedger.plan(INIT, Map.of(), WIRE, 0, null, TrimHorizon.INSTANCE, T0, 9);
         assertHalts("predates the plan", () -> slot(later));
         var broken = new Offsets() {
@@ -144,8 +144,8 @@ public class AtLeastOnceSlotTest {
         var first = running.poll();
         assertFalse(first.isEmpty());
         // Changes were made at T0 plus their number in hours, and the time is saved with the position.
-        save(first.getLast());
-        int last = numbers(first).getLast();
+        save(first.get(first.size() - 1));
+        int last = numbers(first).get(numbers(first).size() - 1);
         now = T0.plus(Duration.ofHours(last + 23)).minusSeconds(1);
         slot(PLANNED);
         assertFalse(slot(PLANNED).poll().isEmpty());
@@ -239,7 +239,7 @@ public class AtLeastOnceSlotTest {
             while (records.size() < 3 && next <= RECORDS) {
                 records.add(SdkFixedSlotReaderTest.record(sequence(next)).toBuilder().eventID("event-" + next).build());
                 int hours = next++;
-                records.set(records.size() - 1, records.getLast().copy(record -> record.dynamodb(
+                records.set(records.size() - 1, records.get(records.size() - 1).copy(record -> record.dynamodb(
                         record.build().dynamodb().copy(data -> data.approximateCreationDateTime(T0.plus(Duration.ofHours(hours)))))));
             }
             return GetRecordsResponse.builder().records(records).nextShardIterator(next > RECORDS ? null : Integer.toString(next)).build();

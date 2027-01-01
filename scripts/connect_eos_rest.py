@@ -13,7 +13,7 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
 
 class ConnectRest:
     # Deliberately only the paths and methods used by this experiment.
-    ALLOWED = {('GET', '/'), ('POST', '/connectors'),
+    ALLOWED = {('GET', '/'), ('POST', '/connectors'), ('GET', '/connector-plugins'),
                ('GET', '/connectors/local-streams/status'),
                ('GET', '/connectors/local-streams/offsets'),
                ('POST', '/connectors/local-streams/tasks/0/restart'),

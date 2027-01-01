@@ -99,7 +99,7 @@ Transforms and `errors.tolerance=all` stay refused, because they could drop or c
 ## Requirements on the cluster
 
 - Distributed mode. Exactly-once support only if the user chooses it.
-- Java 17. Confluent Platform 8.3 and 8.4 [support 17, 21 and 25](https://docs.confluent.io/platform/current/installation/versions-interoperability.html), so a JAR built for 25, as now, would not load on a cluster running 17 or 21. This replaces the plan's "21 first".
+- Java 17. Confluent Platform 8.3 and 8.4 [support 17, 21 and 25](https://docs.confluent.io/platform/current/installation/versions-interoperability.html), so a JAR built for 25 would not load on a cluster running 17 or 21. This replaces the plan's "21 first".
 - A Kafka Connect version we test. Only 3.9.1 has been. An untested version should log a warning, not refuse.
 - Permission for the connector to create, read and write its two internal topics.
 
@@ -118,7 +118,7 @@ Transforms and `errors.tolerance=all` stay refused, because they could drop or c
 
 1. **Done:** startup from configuration (`ConfiguredSource`). Covers internal topics, first-start rules, `initial.position`, and connector-level settings. See the [live tests](../tests/connect-eos/live-reader.md#started-from-configuration).
 2. **Done:** at-least-once recovery (`AtLeastOnceSlot`), with its own [crash, frozen worker and shard change tests](../tests/connect-eos/live-reader.md#at-least-once). They show that nothing is skipped; repeats are allowed.
-3. Java 17, and one installable archive.
+3. **Done:** Java 17, and one [installable archive](testing.md#the-installable-archive).
 4. Live tests on a **shared** Connect cluster with another connector running: first start, restart, each kind of partial loss, `LATEST` with a crash, both guarantees, and `required` on a cluster that does not support it.
 5. Move the supervised plugin onto the same code, so later AWS tests run what will be released.
 6. **Remove the refusal in a separate, final pull request,** after the second AWS test in both modes, the three-broker test and the independent review.

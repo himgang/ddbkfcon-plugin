@@ -126,12 +126,13 @@ public final class SealedAlphaProfileValidator {
 
         public void validateStartup(StartupEvidence evidence) {
             require(evidence != null, "missing startup evidence");
-            switch (evidence) {
-                case VerifiedFresh fresh -> require(sameSeal(fresh.verifiedProfile()), "fresh evidence seal mismatch");
-                case VerifiedRestart restart -> {
-                    require(sameSeal(restart.priorSeal()), "prior seal mismatch");
-                    validateConnector(restart.storedConnector());
-                }
+            if (evidence instanceof VerifiedFresh fresh) {
+                require(sameSeal(fresh.verifiedProfile()), "fresh evidence seal mismatch");
+            } else if (evidence instanceof VerifiedRestart restart) {
+                require(sameSeal(restart.priorSeal()), "prior seal mismatch");
+                validateConnector(restart.storedConnector());
+            } else {
+                throw new IllegalArgumentException("unknown startup evidence");
             }
         }
 

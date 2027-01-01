@@ -19,9 +19,9 @@ import java.util.Map;
 import java.util.ServiceLoader;
 import java.util.Set;
 import org.apache.kafka.common.config.ConfigException;
-import org.apache.kafka.connect.connector.Connector;
 import org.apache.kafka.connect.errors.ConnectException;
 import org.apache.kafka.connect.source.ExactlyOnceSupport;
+import org.apache.kafka.connect.source.SourceConnector;
 import org.testng.annotations.Test;
 
 public class DdbSourceConnectorTest {
@@ -39,7 +39,7 @@ public class DdbSourceConnectorTest {
 
     @Test
     public void serviceLoaderFindsConnector() {
-        assertTrue(ServiceLoader.load(Connector.class).stream()
+        assertTrue(ServiceLoader.load(SourceConnector.class).stream()
                 .anyMatch(provider -> provider.type().equals(DdbSourceConnector.class)));
     }
 

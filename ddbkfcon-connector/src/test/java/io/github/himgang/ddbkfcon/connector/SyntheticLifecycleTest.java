@@ -56,7 +56,7 @@ public class SyntheticLifecycleTest {
             new VerifiedFresh(SEAL),
             HEAD, new PublishedHead(HEAD), Set.of(SHARD));
     private static final Map<String, String> TASK = FixedSlotAlphaBoundary.preview(2,
-            FixedSlotAlphaBoundary.properties(CONNECTOR), EVIDENCE).getFirst();
+            FixedSlotAlphaBoundary.properties(CONNECTOR), EVIDENCE).get(0);
     private static final SourceRecord RECORD = new SourceRecord(Map.of(), Map.of(), "data", null, "record");
     private static final Instant NOW = Instant.parse("2000-01-01T00:00:00Z");
 
@@ -99,7 +99,7 @@ public class SyntheticLifecycleTest {
         supplied.set(new SyntheticFixedSlotRuntime.ExactReadCut(HEAD, Map.of(shard,
                 new SyntheticFixedSlotRuntime.ExactShard(cut, reads, Map.of(), bound))));
         sdk.pages.add(SdkFixedSlotReaderTest.page("next", SdkFixedSlotReaderTest.record(SEQUENCE)));
-        assertEquals(task.poll().getFirst().sourceOffset(),
+        assertEquals(task.poll().get(0).sourceOffset(),
                 SdkFixedSlotReaderTest.offset(shard, SEQUENCE, "progress-" + SEQUENCE));
         assertSdkRequest(sdk, "AT_SEQUENCE_NUMBER");
     }
@@ -140,14 +140,14 @@ public class SyntheticLifecycleTest {
 
         supplied.set(new SyntheticFixedSlotRuntime.ExactReadCut(HEAD, Map.of(shard, admitted)));
         sdk.pages.add(SdkFixedSlotReaderTest.page("next", SdkFixedSlotReaderTest.record(NEXT)));
-        assertEquals(task.poll().getFirst().sourceOffset(),
+        assertEquals(task.poll().get(0).sourceOffset(),
                 SdkFixedSlotReaderTest.offset(shard, NEXT, "progress-" + NEXT));
         assertSdkRequest(sdk, "AFTER_SEQUENCE_NUMBER");
     }
 
     private static void assertSdkRequest(SdkFixedSlotReaderTest.FakeSdk sdk, String mode) {
         assertEquals(sdk.opens.size(), 1);
-        var request = sdk.opens.getFirst();
+        var request = sdk.opens.get(0);
         assertEquals(request.streamArn(), STREAM);
         assertEquals(request.shardId(), SHARD);
         assertEquals(request.sequenceNumber(), SEQUENCE);
@@ -178,7 +178,7 @@ public class SyntheticLifecycleTest {
         var task = new DdbSourceTask(SyntheticFixedSlotRuntime.withSdk(0, () -> deployment, () -> cut,
                 Clock.fixed(NOW, ZoneOffset.UTC), new SdkFixedSlotReader(sdk, "data", "witness")));
         task.start(FixedSlotAlphaBoundary.publishedConfigs(2, FixedSlotAlphaBoundary.properties(CONNECTOR),
-                deployment).getFirst());
+                deployment).get(0));
         assertTrue(expectThrows(ConnectException.class, task::poll).getMessage().contains(secondId));
         assertTrue(sdk.opens.isEmpty());
         assertTrue(sdk.reads.isEmpty());
@@ -215,7 +215,7 @@ public class SyntheticLifecycleTest {
         var task = new DdbSourceTask(SyntheticFixedSlotRuntime.withSdk(0, () -> deployment, () -> cut,
                 Clock.fixed(NOW, ZoneOffset.UTC), new SdkFixedSlotReader(sdk, "data", "witness")));
         task.start(FixedSlotAlphaBoundary.publishedConfigs(2, FixedSlotAlphaBoundary.properties(CONNECTOR),
-                deployment).getFirst());
+                deployment).get(0));
         assertEquals(task.poll().size(), 2);
         assertEquals(sdk.opens.stream().map(request -> request.shardId()).toList(), List.of(secondId));
     }
@@ -227,7 +227,7 @@ public class SyntheticLifecycleTest {
         var proposal = new FixedSlotAlphaBoundary.Evidence(SEAL, EVIDENCE.worker(), EVIDENCE.startup(),
                 manifest, new Continuation(EVIDENCE.manifest(), 2), Set.of(SHARD));
         var config = FixedSlotAlphaBoundary.preview(2, FixedSlotAlphaBoundary.properties(CONNECTOR), proposal)
-                .getFirst();
+                .get(0);
         var connector = new DdbSourceConnector(() -> proposal);
         var task = task(() -> proposal, SyntheticLifecycleTest::recovery, ignored -> List.of(RECORD));
         assertThrows(ConnectException.class, () -> connector.start(CONNECTOR));
@@ -256,7 +256,7 @@ public class SyntheticLifecycleTest {
             return List.of();
         });
         task.start(FixedSlotAlphaBoundary.publishedConfigs(2, FixedSlotAlphaBoundary.properties(CONNECTOR),
-                published).getFirst());
+                published).get(0));
         for (var mismatch : List.of(HEAD, other)) {
             selectedHead.set(mismatch);
             var error = expectThrows(ConnectException.class, task::poll);
@@ -313,7 +313,7 @@ public class SyntheticLifecycleTest {
             connector.stop();
             connector.start(CONNECTOR);
         });
-        assertEquals(connector.taskConfigs(2).getFirst(), TASK);
+        assertEquals(connector.taskConfigs(2).get(0), TASK);
     }
 
     @Test
@@ -366,7 +366,8 @@ public class SyntheticLifecycleTest {
     }
 
     private static void rejectAcross(Gate gate, Callable<?> stale, Runnable transition) throws Exception {
-        try (var threads = Executors.newVirtualThreadPerTaskExecutor()) {
+        var threads = Executors.newCachedThreadPool();
+        try {
             gate.armed.set(true);
             var old = threads.submit(stale);
             try {
@@ -378,6 +379,8 @@ public class SyntheticLifecycleTest {
             }
             var failure = expectThrows(ExecutionException.class, () -> old.get(5, TimeUnit.SECONDS));
             assertTrue(failure.getCause() instanceof ConnectException, String.valueOf(failure.getCause()));
+        } finally {
+            threads.shutdownNow();
         }
     }
 
