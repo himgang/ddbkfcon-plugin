@@ -119,6 +119,21 @@ public class StoredCheckpointReaderTest {
         assertEquals(reads.offset(), NonValue.ABSENT);
     }
 
+    /** Progress that cannot be read is not progress that is gone. */
+    @Test
+    public void waitsOutAKafkaOutage() {
+        committed = org.mockito.Mockito.spy(committed);
+        var down = new org.apache.kafka.common.errors.TimeoutException("no broker");
+        org.mockito.Mockito.doThrow(down, down, down, down, down, down, down, down).doCallRealMethod()
+                .when(committed).endOffsets(org.mockito.ArgumentMatchers.anyCollection());
+        reader = new StoredCheckpointReader(committed, uncommitted, List.of(P0, P1), Set.of(A, B), offsets);
+        commit(P0, 0, A, witness(A, "1", null));
+        offsets.put(A, checkpoint(A, "1"));
+        var reads = reader.observe(Duration.ofSeconds(10), SHORT).get(A);
+        assertNotNull(CheckpointRecoveryAdapter.witness(reads.witness(), A));
+        org.mockito.Mockito.verify(committed, org.mockito.Mockito.atLeast(9)).endOffsets(org.mockito.ArgumentMatchers.anyCollection());
+    }
+
     @Test
     public void anOpenTransactionGetsTheWholeTimeLimit() {
         uncommitted.addRecord(record(P0, 0, A, witness(A, "1", null)));
