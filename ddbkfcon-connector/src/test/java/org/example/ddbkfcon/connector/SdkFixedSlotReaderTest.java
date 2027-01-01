@@ -24,6 +24,7 @@ import java.time.ZoneOffset;
 import java.util.EnumSet;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.TimeUnit;
 import org.apache.kafka.connect.errors.ConnectException;
 import org.apache.kafka.connect.json.JsonConverter;
 import org.apache.kafka.connect.source.SourceRecord;
@@ -262,9 +263,21 @@ public final class SdkFixedSlotReaderTest {
         }
         var sdk = new FakeSdk();
         var reader = reader(sdk);
-        for (int i = 0; i <= SdkFixedSlotReader.MAX_CONSECUTIVE_FAILURES; i++) sdk.pages.add(failures.getFirst());
+        // A success in between starts the time again, so two long outages are not added up.
+        for (int outage = 0; outage < 2; outage++) {
+            long end = reader.timer.now + SdkFixedSlotReader.MAX_OUTAGE_NANOS - TimeUnit.SECONDS.toNanos(10);
+            while (reader.timer.now < end) {
+                if (sdk.pages.isEmpty()) sdk.pages.add(failures.getFirst());
+                assertTrue(reader.poll(seed(FIRST)).isEmpty());
+            }
+            sdk.pages.clear();
+            sdk.pages.add(page("next"));
+            while (!sdk.pages.isEmpty()) assertTrue(reader.poll(seed(FIRST)).isEmpty());
+        }
+        long start = reader.timer.now;
         ConnectException exhausted = null;
-        for (int polls = 0; exhausted == null && polls < 1000; polls++) {
+        while (exhausted == null && reader.timer.now < start + 2 * SdkFixedSlotReader.MAX_OUTAGE_NANOS) {
+            if (sdk.pages.isEmpty()) sdk.pages.add(failures.getFirst());
             try {
                 assertTrue(reader.poll(seed(FIRST)).isEmpty());
             } catch (ConnectException e) {
@@ -272,7 +285,7 @@ public final class SdkFixedSlotReaderTest {
             }
         }
         assertNotNull(exhausted);
-        assertTrue(sdk.pages.isEmpty(), "every allowed attempt was used");
+        assertTrue(reader.timer.now >= start + SdkFixedSlotReader.MAX_OUTAGE_NANOS);
         assertEquals(exhausted.getCause(), failures.getFirst());
     }
 

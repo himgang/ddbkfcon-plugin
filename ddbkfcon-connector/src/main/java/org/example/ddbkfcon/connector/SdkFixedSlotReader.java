@@ -63,7 +63,8 @@ import software.amazon.awssdk.services.dynamodb.streams.DynamoDbStreamsClient;
  * last durable head. */
 final class SdkFixedSlotReader {
     static final Limits DEFAULT_LIMITS = new Limits(1001, LedgerDeployment.MAX_MESSAGE_BYTES, TimeUnit.SECONDS.toNanos(30));
-    static final int MAX_CONSECUTIVE_FAILURES = 20;
+    /** As long as the coordinator, so that one outage does not stop the tasks and leave the connector running. */
+    static final long MAX_OUTAGE_NANOS = LedgerCoordinator.MAX_OUTAGE.toNanos();
     static final long COMMIT_VISIBILITY_NANOS = TimeUnit.SECONDS.toNanos(60);
     private static final long IDLE_NANOS = TimeUnit.MILLISECONDS.toNanos(500);
     private static final long PENDING_NANOS = TimeUnit.MILLISECONDS.toNanos(50);
@@ -91,6 +92,7 @@ final class SdkFixedSlotReader {
         private long emittedAt;
         private long due;
         private int failures;
+        private long failingSince;
 
         private ShardState(StartPosition position, long now) {
             this.position = position;
@@ -184,11 +186,12 @@ final class SdkFixedSlotReader {
         try {
             page = readWithRenewal(request, state.continuation);
         } catch (TransientFailure failure) {
-            if (++state.failures > MAX_CONSECUTIVE_FAILURES) {
+            long now = timer.nanoTime();
+            if (state.failures++ == 0) state.failingSince = now;
+            if (now - state.failingSince >= MAX_OUTAGE_NANOS) {
                 throw new ConnectException("Streams reads kept failing for " + cut.shard(), failure.getCause());
             }
-            state.due = timer.nanoTime()
-                    + Math.min(MAX_BACKOFF_NANOS, FIRST_BACKOFF_NANOS << Math.min(state.failures - 1, 10));
+            state.due = now + Math.min(MAX_BACKOFF_NANOS, FIRST_BACKOFF_NANOS << Math.min(state.failures - 1, 10));
             return List.of();
         }
         state.failures = 0;
