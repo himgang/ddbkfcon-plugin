@@ -247,9 +247,9 @@ public final class ShardLedgerStore implements AutoCloseable {
     }
 
     private static TopicPartition partition(Consumer<byte[], byte[]> consumer, String topic) {
-        var found = consumer.partitionsFor(topic);
-        require(found != null && found.size() == 1, "ledger topic must exist with exactly one partition");
-        return new TopicPartition(topic, 0);
+        var found = InternalTopics.partitions(consumer, topic);
+        require(found.size() == 1, "ledger topic must have exactly one partition");
+        return found.get(0);
     }
 
     /** The transactional ID depends only on the topic, so all writers of one ledger fence each other. */

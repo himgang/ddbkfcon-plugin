@@ -24,7 +24,9 @@ import org.apache.kafka.clients.admin.ListOffsetsResult;
 import org.apache.kafka.clients.admin.ListOffsetsResult.ListOffsetsResultInfo;
 import org.apache.kafka.clients.admin.TopicDescription;
 import org.apache.kafka.common.KafkaFuture;
+import org.apache.kafka.clients.consumer.Consumer;
 import org.apache.kafka.common.Node;
+import org.apache.kafka.common.PartitionInfo;
 import org.apache.kafka.common.TopicPartition;
 import org.apache.kafka.common.TopicPartitionInfo;
 import org.apache.kafka.common.errors.UnknownTopicOrPartitionException;
@@ -74,6 +76,14 @@ public class InternalTopicsTest {
         InternalTopics.prepare(admin, "w", "l", null, Duration.ofSeconds(5));
 
         verify(admin, times(4)).listOffsets(anyMap());
+    }
+
+    @Test
+    public void waitsForABrokerThatAnswersWithNoPartitions() {
+        Consumer<?, ?> consumer = mock(Consumer.class);
+        when(consumer.partitionsFor("w")).thenReturn(List.of(), null, List.of(new PartitionInfo("w", 0, null, null, null)));
+        assertEquals(InternalTopics.partitions(consumer, "w"), List.of(new TopicPartition("w", 0)));
+        verify(consumer, times(3)).partitionsFor("w");
     }
 
     @Test
