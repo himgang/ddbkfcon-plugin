@@ -50,6 +50,7 @@ import org.apache.kafka.connect.storage.OffsetStorageReader;
 public final class StoredCheckpointReader implements AutoCloseable {
     private static final Duration POLL = Duration.ofMillis(100);
     private static final long RETRY_MILLIS = 50;
+    private static final Duration SETTLE = Duration.ofSeconds(30);
 
     /** One shard's reads, and where its witness sits. The position is null unless a valid witness was read. */
     public record Observation(Reads reads, WitnessOffset position) {
@@ -111,11 +112,15 @@ public final class StoredCheckpointReader implements AutoCloseable {
         committed.seekToBeginning(partitions);
     }
 
-    /** Waits up to the timeout for each shard's pair to settle. Afterwards a disagreeing pair is returned as
-     * observed, and reconciliation halts on it. If the last attempt is cut short, the previous complete
+    /** Waits up to the timeout for each shard's pair to settle, for example while the topic is read for the first
+     * time. Afterwards a disagreeing pair is returned as observed, and reconciliation halts on it. A pair that
+     * still disagrees after 30 seconds with the whole topic read and no transaction open is returned then. If the last attempt is cut short, the previous complete
      * observation stands. Include every required parent in the tracked shards. */
-    public Map<Shard, Observation> observe(Duration timeout) {
+    public Map<Shard, Observation> observe(Duration timeout) { return observe(timeout, SETTLE); }
+
+    Map<Shard, Observation> observe(Duration timeout, Duration settle) {
         long deadline = System.nanoTime() + timeout.toNanos();
+        Long disagreedSince = null;
         Map<Shard, Observation> complete = null;
         while (true) {
             // Offset first: the later witness read then covers any transaction that stored this offset.
@@ -150,6 +155,13 @@ public final class StoredCheckpointReader implements AutoCloseable {
                 }
                 complete = Map.copyOf(result);
                 if (settled) return complete;
+            }
+            if (pending == null || !pending.isEmpty()) {
+                disagreedSince = null;
+            } else if (disagreedSince == null) {
+                disagreedSince = System.nanoTime();
+            } else if (System.nanoTime() - disagreedSince >= settle.toNanos()) {
+                return complete;
             }
             if (System.nanoTime() - deadline >= 0) return complete == null ? unavailable(stored) : complete;
             pause();
@@ -193,9 +205,10 @@ public final class StoredCheckpointReader implements AutoCloseable {
             long position = committed.position(partition);
             // A log shorter than what was already read is a stale leader or a replaced topic.
             if (end.get(partition) < position) return null;
-            uncommitted.seek(partition, position);
             if (position < end.get(partition)) behind.add(partition);
         }
+        // All or none, because a poll returns records of every partition. The client logs each seek at INFO.
+        if (!behind.isEmpty()) partitions.forEach(p -> uncommitted.seek(p, committed.position(p)));
         var pending = new HashSet<Shard>();
         while (behind.stream().anyMatch(p -> uncommitted.position(p) < end.get(p))) {
             if (System.nanoTime() - deadline >= 0) return null;

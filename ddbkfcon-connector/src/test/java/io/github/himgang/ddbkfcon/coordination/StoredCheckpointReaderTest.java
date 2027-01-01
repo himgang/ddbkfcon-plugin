@@ -25,6 +25,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicInteger;
 import org.apache.kafka.clients.consumer.ConsumerRecord;
 import org.apache.kafka.clients.consumer.MockConsumer;
 import org.apache.kafka.clients.consumer.OffsetResetStrategy;
@@ -42,13 +43,21 @@ public class StoredCheckpointReaderTest {
 
     private MockConsumer<byte[], byte[]> committed;
     private MockConsumer<byte[], byte[]> uncommitted;
+    private final AtomicInteger seeks = new AtomicInteger();
     private Offsets offsets;
     private StoredCheckpointReader reader;
 
     @BeforeMethod
     public void setUp() {
         committed = log();
-        uncommitted = log();
+        seeks.set(0);
+        uncommitted = new MockConsumer<>(OffsetResetStrategy.NONE) {
+            @Override public synchronized void seek(TopicPartition partition, long offset) {
+                seeks.incrementAndGet();
+                super.seek(partition, offset);
+            }
+        };
+        empty(uncommitted);
         offsets = new Offsets();
         reader = new StoredCheckpointReader(committed, uncommitted, List.of(P0, P1), Set.of(A, B), offsets);
     }
@@ -98,6 +107,39 @@ public class StoredCheckpointReaderTest {
         offsets.afterCalls = 6; // Two shards per round: becomes visible on a later round of one observation.
         offsets.late = Map.entry(key(A), CheckpointRecoveryAdapter.connectOffset(checkpoint(A, "1")));
         assertHead(A, "1");
+    }
+
+    @Test
+    public void aDisagreementEndsBeforeTheTimeLimitForReadingTheTopic() {
+        commit(P0, 0, A, witness(A, "1", null));
+        long started = System.nanoTime();
+        var reads = reader.observe(Duration.ofSeconds(30), SHORT).get(A);
+        long waited = System.nanoTime() - started;
+        assertTrue(waited >= SHORT.toNanos() && waited < Duration.ofSeconds(10).toNanos());
+        assertEquals(reads.offset(), NonValue.ABSENT);
+    }
+
+    @Test
+    public void anOpenTransactionGetsTheWholeTimeLimit() {
+        uncommitted.addRecord(record(P0, 0, A, witness(A, "1", null)));
+        end(uncommitted, P0, 1);
+        var limit = Duration.ofSeconds(1);
+        long started = System.nanoTime();
+        assertEquals(reader.observe(limit, Duration.ofMillis(100)).get(A).witness(), NonValue.UNAVAILABLE);
+        assertTrue(System.nanoTime() - started >= limit.toNanos());
+    }
+
+    @Test
+    public void seeksOnlyWhenSomethingIsUncommitted() {
+        commit(P0, 0, A, witness(A, "1", null));
+        offsets.put(A, checkpoint(A, "1"));
+        assertHead(A, "1");
+        assertHead(A, "1");
+        assertEquals(seeks.get(), 0);
+        uncommitted.addRecord(record(P0, 1, A, witness(A, "2", "1")));
+        end(uncommitted, P0, 2);
+        assertEquals(reader.observe(SHORT).get(A).witness(), NonValue.UNAVAILABLE);
+        assertTrue(seeks.get() > 0);
     }
 
     @Test
@@ -175,9 +217,13 @@ public class StoredCheckpointReaderTest {
 
     private static MockConsumer<byte[], byte[]> log() {
         var log = new MockConsumer<byte[], byte[]>(OffsetResetStrategy.NONE);
+        empty(log);
+        return log;
+    }
+
+    private static void empty(MockConsumer<byte[], byte[]> log) {
         log.updateBeginningOffsets(Map.of(P0, 0L, P1, 0L));
         log.updateEndOffsets(Map.of(P0, 0L, P1, 0L));
-        return log;
     }
 
     private static void end(MockConsumer<byte[], byte[]> log, TopicPartition partition, long offset) {
