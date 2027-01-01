@@ -41,8 +41,7 @@ public final class WitnessTail implements AutoCloseable {
     public static WitnessTail open(Map<String, ?> clientSettings, String witnessTopic) {
         var consumer = StoredCheckpointReader.consumer(clientSettings, "read_committed");
         try {
-            return new WitnessTail(consumer, consumer.partitionsFor(witnessTopic).stream()
-                    .map(info -> new TopicPartition(info.topic(), info.partition())).toList());
+            return new WitnessTail(consumer, InternalTopics.partitions(consumer, witnessTopic));
         } catch (RuntimeException failure) {
             consumer.close(Duration.ZERO);
             throw failure;

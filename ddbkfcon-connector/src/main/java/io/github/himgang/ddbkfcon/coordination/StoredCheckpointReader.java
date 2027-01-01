@@ -76,8 +76,7 @@ public final class StoredCheckpointReader implements AutoCloseable {
         Consumer<byte[], byte[]> uncommitted = null;
         try {
             uncommitted = consumer(clientSettings, "read_uncommitted");
-            var partitions = committed.partitionsFor(witnessTopic).stream()
-                    .map(info -> new TopicPartition(info.topic(), info.partition())).toList();
+            var partitions = InternalTopics.partitions(committed, witnessTopic);
             return new StoredCheckpointReader(committed, uncommitted, partitions, shards, offsets);
         } catch (RuntimeException failure) {
             committed.close(Duration.ZERO);

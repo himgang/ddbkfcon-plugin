@@ -1,8 +1,13 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<project xmlns="http://maven.apache.org/POM/4.0.0" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+<project child.project.url.inherit.append.path="false" xmlns="http://maven.apache.org/POM/4.0.0" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
   <modelVersion>4.0.0</modelVersion>
-  <groupId>io.github.himgang</groupId><artifactId>ddbkfcon-parent</artifactId><version>0.1.0-SNAPSHOT</version><packaging>pom</packaging>
+  <groupId>io.github.himgang</groupId><artifactId>ddbkfcon-parent</artifactId><version>0.1.0-alpha.1</version><packaging>pom</packaging>
+  <name>ddbkfcon parent</name>
+  <description>Build settings shared by the modules of ddbkfcon, a Kafka Connect source connector for DynamoDB Streams.</description>
+  <url>https://github.com/himgang/ddbkfcon-plugin</url>
   <licenses><license><name>Apache License, Version 2.0</name><url>https://www.apache.org/licenses/LICENSE-2.0.txt</url><distribution>repo</distribution></license></licenses>
+  <developers><developer><id>himgang</id><name>himgang</name><url>https://github.com/himgang</url></developer></developers>
+  <scm child.scm.connection.inherit.append.path="false" child.scm.developerConnection.inherit.append.path="false" child.scm.url.inherit.append.path="false"><connection>scm:git:https://github.com/himgang/ddbkfcon-plugin.git</connection><developerConnection>scm:git:ssh://git@github.com/himgang/ddbkfcon-plugin.git</developerConnection><url>https://github.com/himgang/ddbkfcon-plugin</url></scm>
   <modules><module>ddbkfcon-kcl-connect</module><module>ddbkfcon-connector</module></modules>
   <properties><maven.compiler.release>17</maven.compiler.release><project.build.sourceEncoding>UTF-8</project.build.sourceEncoding><project.build.outputTimestamp>2024-01-01T00:00:00Z</project.build.outputTimestamp><aws.sdk.version>2.59.2</aws.sdk.version><testng.version>7.10.2</testng.version><adapter.version>2.6.0</adapter.version><kcl.version>3.5.1</kcl.version><kafka.version>3.9.1</kafka.version><license.policy.root>${maven.multiModuleProjectDirectory}</license.policy.root><license.policy.reactor>${maven.multiModuleProjectDirectory}</license.policy.reactor></properties>
   <dependencyManagement><dependencies>

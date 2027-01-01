@@ -1,7 +1,9 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <project xmlns="http://maven.apache.org/POM/4.0.0" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
-  <modelVersion>4.0.0</modelVersion><parent><groupId>io.github.himgang</groupId><artifactId>ddbkfcon-parent</artifactId><version>0.1.0-SNAPSHOT</version></parent>
+  <modelVersion>4.0.0</modelVersion><parent><groupId>io.github.himgang</groupId><artifactId>ddbkfcon-parent</artifactId><version>0.1.0-alpha.1</version></parent>
   <artifactId>ddbkfcon-connector</artifactId>
+  <name>ddbkfcon connector</name>
+  <description>A Kafka Connect source connector that copies changes from Amazon DynamoDB Streams into Kafka. To install it, use the ZIP with the classifier "plugin", which includes its libraries.</description>
   <properties><license.policy.root>${project.basedir}/..</license.policy.root></properties>
   <build><resources><resource><directory>src/main/resources</directory></resource><resource><directory>src/main/resources-filtered</directory><filtering>true</filtering></resource></resources><plugins><plugin><groupId>org.apache.maven.plugins</groupId><artifactId>maven-surefire-plugin</artifactId><configuration><forkedProcessTimeoutInSeconds>120</forkedProcessTimeoutInSeconds></configuration></plugin></plugins></build>
   <dependencies>

@@ -28,6 +28,7 @@ import java.util.function.Supplier;
 import org.apache.kafka.clients.admin.Admin;
 import org.apache.kafka.clients.admin.NewTopic;
 import org.apache.kafka.clients.admin.OffsetSpec;
+import org.apache.kafka.clients.consumer.Consumer;
 import org.apache.kafka.common.KafkaFuture;
 import org.apache.kafka.common.TopicPartition;
 import org.apache.kafka.common.errors.TopicExistsException;
@@ -123,6 +124,17 @@ public final class InternalTopics {
                 throw new ConnectException("Interrupted while waiting for a topic", e);
             }
         }
+    }
+
+    /** A topic's partitions. A consumer gets an empty list, not an error, from a broker that does not know the topic. */
+    static List<TopicPartition> partitions(Consumer<?, ?> consumer, String topic) {
+        return whileUnknown(PROPAGATION, () -> {
+            var found = consumer.partitionsFor(topic);
+            if (found == null || found.isEmpty()) {
+                throw new ConnectException("Topic " + topic + " has no partitions", new UnknownTopicOrPartitionException());
+            }
+            return found.stream().map(info -> new TopicPartition(info.topic(), info.partition())).toList();
+        });
     }
 
     private static Map<String, Long> sizes(Admin admin, List<String> topics, Duration timeout) {

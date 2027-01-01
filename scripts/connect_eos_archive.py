@@ -1,5 +1,6 @@
 """Install the ZIP as a user would, and run the public connector with the user guide's own configuration against a local
 stand-in for DynamoDB, through a worker crash."""
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -39,6 +40,14 @@ def exercise(root, kafka, work, broker, cluster, spawn, run, exited, broker_proc
     archive = build(root, work)
     with ZipFile(archive) as content:
         content.extractall(plugins)
+        libraries = hashlib.sha256()
+        for name in sorted(content.namelist()):
+            part = hashlib.sha256(content.read(name)).hexdigest()
+            if name.endswith('.jar') and 'ddbkfcon-connector' not in name:
+                libraries.update(f'{part} {name}'.encode())
+            else:
+                print(f'PART {part}  {name}', flush=True)
+        print(f'PART {libraries.hexdigest()}  all libraries', flush=True)
     installed, = plugins.iterdir()
     version = installed.name.removeprefix('ddbkfcon-')
     # The test writer and checker, where the worker cannot see them.
@@ -109,5 +118,6 @@ def exercise(root, kafka, work, broker, cluster, spawn, run, exited, broker_proc
     result = wait(lambda: output(r'(?m)^COMPLETE: '), 'every change in Kafka')
     wait(running, 'healthy connector')
     print(next(line for line in result.splitlines() if line.startswith('COMPLETE')), flush=True)
+    print(f'SHA-256 {hashlib.sha256(archive.read_bytes()).hexdigest()}  {archive.name}', flush=True)
     print(f'PASS: installed {archive.name} ({archive.stat().st_size >> 20} MiB, {len(list(installed.glob("*.jar")))} JARs); the '
           "public connector ran with the user guide's configuration and lost nothing in a worker crash", flush=True)
