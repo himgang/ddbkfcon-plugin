@@ -62,3 +62,15 @@ Each change must be delivered at least once, and first delivered in order, with 
 
 - In the first two cases, source data, worker pins, ownership, freshness and retention evidence are synthetic. The supervised plugin case installs the real [supervised plugin](../../docs/supervised-aws-test.md) in a worker without a network. The rollover and frozen worker cases run that plugin's code with an in-memory stream, and check the running worker's real settings and JAR files. The frozen worker case stops a whole worker during a read, lets another finish the shard, then wakes the first. The head attestation is built from the observations it approves, so it is not evidence of a trustworthy authority.
 - The rollover case uses the real age bound, but no stream here ever trims a record. There is no stale-writer or real DynamoDB Streams coverage.
+
+## On a shared cluster
+
+`CONNECT_SHARED_CLUSTER_ONLY=1` (exactly once) and `CONNECT_SHARED_CLUSTER_AT_LEAST_ONCE_ONLY=1` run the connector the way users will: two workers with Connect's own JSON converters and number of offsets partitions, and unrelated connectors running beside it. After every step, the other connectors must deliver new records, in order and in the worker's format.
+
+1. Both connectors start, with work on both workers.
+2. Another connector joins during a shard change.
+3. The worker that runs our connector is killed, and the other one takes over everything.
+4. Our connector is deleted and created again with `initial.position=LATEST`. It continues from its saved progress, repeats nothing, and adds almost nothing to the shared log while idle.
+5. Our connector is stopped and its offsets are deleted through Connect's REST API. It refuses to continue, writes nothing, and the other connector keeps its offsets.
+
+The first runs found two faults, both fixed: an exactly-once task took five minutes to refuse when its offset and witness disagreed, and logged about 20 lines a second while it waited. It now takes about 30 seconds.

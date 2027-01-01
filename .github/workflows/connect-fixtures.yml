@@ -35,6 +35,8 @@ jobs:
             modes: CONNECT_CONFIGURED_START_ONLY CONNECT_CONFIGURED_ROLLOVER_ONLY
           - group: at-least-once
             modes: CONNECT_ARCHIVE_ONLY CONNECT_AT_LEAST_ONCE_ONLY CONNECT_AT_LEAST_ONCE_EOS_WORKER_ONLY
+          - group: shared-cluster
+            modes: CONNECT_SHARED_CLUSTER_ONLY CONNECT_SHARED_CLUSTER_AT_LEAST_ONCE_ONLY
           - group: emulators
             modes: EMULATOR_localstack EMULATOR_dynamodb-local AWS_TEST_TABLE AWS_TEST_RUNNER
           - group: suite-and-retention

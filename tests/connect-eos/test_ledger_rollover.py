@@ -40,7 +40,9 @@ class LedgerRolloverOracleTest(unittest.TestCase):
     def test_allowlist_is_exact(self):
         base = '/connectors/' + NAME
         self.assertEqual({entry for entry in ConnectRest.ALLOWED if entry[1].startswith(base)},
-                         {('GET', f'{base}/{suffix}') for suffix in ('status', 'tasks', 'offsets')})
+                         {('GET', f'{base}/{suffix}') for suffix in ('status', 'tasks', 'offsets')}
+                         # Only the shared cluster test deletes anything.
+                         | {('PUT', base + '/stop'), ('PUT', base + '/resume'), ('DELETE', base + '/offsets'), ('DELETE', base)})
 
 
 if __name__ == '__main__':
