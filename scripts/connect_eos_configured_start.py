@@ -72,7 +72,7 @@ def exercise(root, kafka, work, broker, cluster, spawn, run, exited, broker_proc
         return connector['state'] == 'RUNNING' and len(tasks) == 2 and all(task['state'] == 'RUNNING' for task in tasks)
 
     def ledger():
-        rows = [line.split()[1:] for line in deployed.java('connector.LedgerRolloverFixture$Tool', bootstrap, 'configured', 'read')
+        rows = [line.split()[1:] for line in deployed.java('connector.LedgerRolloverFixture$Tool', bootstrap, 'exactly-once', 'read')
                 if line.startswith('ENTRY ')]
         return {row[0]: row[2] for row in rows}
 

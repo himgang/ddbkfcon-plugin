@@ -15,7 +15,7 @@ package io.github.himgang.ddbkfcon.connector;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import io.github.himgang.ddbkfcon.coordination.LedgerInit;
+import io.github.himgang.ddbkfcon.coordination.ShardLedger.Delivery;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -29,14 +29,16 @@ import org.apache.kafka.clients.consumer.KafkaConsumer;
 import org.apache.kafka.common.TopicPartition;
 import org.apache.kafka.common.serialization.ByteArrayDeserializer;
 
-/** Compares the Kafka topic with a {@link TestWriter} journal: every confirmed change once, in order for each
- * key, with the right images. Exit status 0 means complete, 1 means a contradiction, and 3 means only that
- * the newest changes are not there yet. */
+/** Compares the Kafka topic with a {@link TestWriter} journal: every confirmed change, in order for each key, with the
+ * right images. With exactly-once delivery a repeated change is an error. With at-least-once it is counted, and only the
+ * first delivery of each change must be in order. Exit status 0 means complete, 1 means a contradiction, and 3 means
+ * only that the newest changes are not there yet. */
 public final class OutputCheck {
     private static final Duration TIMEOUT = Duration.ofSeconds(60);
     private static final ObjectMapper JSON = new ObjectMapper();
 
     private final Path journal;
+    private final boolean repeats;
     private final String run;
     private final long[] confirmed;
     private final long[] seen;
@@ -44,9 +46,11 @@ public final class OutputCheck {
     private long earliest = Long.MAX_VALUE;
     private long latest = Long.MIN_VALUE;
     private long other;
+    private long repeated;
 
-    private OutputCheck(Path file) throws IOException {
+    private OutputCheck(Path file, boolean repeats) throws IOException {
         journal = file;
+        this.repeats = repeats;
         var header = lines().get(0).split(" ");
         run = header[1];
         confirmed = new long[Integer.parseInt(header[2])];
@@ -71,16 +75,17 @@ public final class OutputCheck {
     }
 
     public static void main(String[] args) throws IOException {
-        if (args.length != 3) {
-            System.err.println("Usage: OutputCheck <worker.properties> <connector.properties> <journal file>");
+        if (args.length != 2) {
+            System.err.println("Usage: OutputCheck <connector.properties> <journal file>");
             System.exit(2);
         }
-        var settings = new HashMap<String, Object>(LedgerInit.clientSettings(LedgerInit.load(Path.of(args[0]))));
+        var startup = StartupConfig.parse(SupervisedSource.load(Path.of(args[0])));
+        var settings = new HashMap<String, Object>(startup.client());
         settings.put("isolation.level", "read_committed");
         settings.put("enable.auto.commit", "false");
         settings.put("allow.auto.create.topics", "false");
-        var topic = LedgerInit.load(Path.of(args[1])).get(SourceConfig.TOPIC_CONFIG);
-        var check = new OutputCheck(Path.of(args[2]));
+        var topic = startup.deployment().dataTopic();
+        var check = new OutputCheck(Path.of(args[1]), startup.deployment().delivery() == Delivery.AT_LEAST_ONCE);
         try (var consumer = new KafkaConsumer<>(settings, new ByteArrayDeserializer(), new ByteArrayDeserializer())) {
             System.exit(check.read(consumer, topic));
         } catch (IllegalStateException contradiction) {
@@ -119,7 +124,7 @@ public final class OutputCheck {
         }
         if (other > 0) System.out.println("Ignored " + other + " events of other runs");
         System.out.println((missing == 0 ? "COMPLETE: " : "INCOMPLETE: " + missing + " confirmed changes missing, ")
-                + total + " changes, each once and in order");
+                + total + " changes, " + (repeats ? "in order, and " + repeated + " repeated deliveries" : "each once and in order"));
         return missing == 0 ? 0 : 3;
     }
 
@@ -136,14 +141,18 @@ public final class OutputCheck {
         long change = after.isNull() ? sequence(before) + 1 : sequence(after);
         long expected = seen[key] + 1;
         var where = "key " + key + ", change " + change;
-        require(change >= expected, "duplicated or reordered: " + where + " after " + seen[key]);
-        require(change == expected, "lost: " + where + " follows " + seen[key]);
+        require(change >= expected || repeats && change > 0, "duplicated or reordered: " + where + " after " + seen[key]);
+        require(change <= expected, "lost: " + where + " follows " + seen[key]);
         boolean absent = TestWriter.absentBefore(change);
         require(event.get("op").asText().equals(TestWriter.removes(change) ? "d" : absent ? "c" : "u"), "wrong operation: " + where);
         require(absent ? before.isNull() : sequence(before) == change - 1, "wrong old image: " + where);
         require(after.isNull() == TestWriter.removes(change), "wrong new image: " + where);
         requirePad(before, key, change - 1, where);
         requirePad(after, key, change, where);
+        if (change < expected) {
+            repeated++;
+            return;
+        }
         seen[key] = change;
         if (after.isNull()) return;
         long at = after.at("/at/data").asLong();

@@ -11,9 +11,9 @@ import time
 from urllib.error import URLError
 from urllib.request import Request, urlopen
 
-from build_supervised_plugin import CLASS, build
+from build_supervised_plugin import build
 from connect_eos_env import worker_environment
-from connect_eos_ledger_rollover import CONFIG, NAME, TOPIC, deploy
+from connect_eos_ledger_rollover import NAME, TOPIC, deploy_supervised
 from connect_eos_rest import ConnectRest
 from connect_eos_supervised import STREAM
 from fake_dynamodb import Table, serve
@@ -48,7 +48,7 @@ def create_table(endpoint):
     return table['LatestStreamArn']
 
 
-def exercise(root, kafka, work, broker, cluster, spawn, run, exited, broker_process, *, emulator=None):
+def exercise(root, kafka, work, broker, cluster, spawn, run, exited, broker_process, *, emulator=None, exactly_once=True):
     work = Path(work).resolve()
     bootstrap = f'127.0.0.1:{broker}'
     plugins = work / 'plugins'
@@ -60,8 +60,7 @@ def exercise(root, kafka, work, broker, cluster, spawn, run, exited, broker_proc
     else:
         table, stream = Table(STREAM), STREAM
         endpoint = serve(table)
-    config = {**CONFIG, 'connector.class': CLASS, 'stream.arn': stream}
-    deployed = deploy(kafka, work, bootstrap, cluster, plugins, config, run)
+    deployed = deploy_supervised(kafka, work, bootstrap, plugins, stream, run, exactly_once=exactly_once)
     env = {**worker_environment(os.environ), 'AWS_ACCESS_KEY_ID': 'fake', 'AWS_SECRET_ACCESS_KEY': 'fake',
            'AWS_ENDPOINT_URL': endpoint}
     log = work / 'worker.log'
@@ -114,7 +113,7 @@ def exercise(root, kafka, work, broker, cluster, spawn, run, exited, broker_proc
     children = table.split(table.roots[0]) if table else []
 
     def output_check():
-        return tool('OutputCheck', deployed.properties, work / 'connector.properties', journal)
+        return tool('OutputCheck', deployed.approval, journal)
 
     def some_output():
         status, text = output_check()
@@ -153,7 +152,7 @@ def exercise(root, kafka, work, broker, cluster, spawn, run, exited, broker_proc
     lines = journal.read_text().splitlines()
     claimed = work / 'claimed'
     claimed.write_text('\n'.join([*lines, f"0 {sum(line.startswith('0 ') for line in lines) + 1}"]) + '\n')
-    expect(3, tool('OutputCheck', deployed.properties, work / 'connector.properties', claimed), 'INCOMPLETE: 1 ')
+    expect(3, tool('OutputCheck', deployed.approval, claimed), 'INCOMPLETE: 1 ')
     if table:
         records = table.shards[children[0]]['records']
         middle = len(records) // 2
@@ -162,7 +161,14 @@ def exercise(root, kafka, work, broker, cluster, spawn, run, exited, broker_proc
         records.insert(middle + 1, dropped)
         expect(1, tool('StreamCheck', STREAM, 'read'), 'FAILED: sequence numbers do not increase')
     run(['timeout', '-k', '5s', '60s', *command, 'io.github.himgang.ddbkfcon.connector.RepeatLast', bootstrap, TOPIC])
-    expect(1, output_check(), 'FAILED: duplicated or reordered')
+    if exactly_once:
+        expect(1, output_check(), 'FAILED: duplicated or reordered')
+    else:
+        before = int(result[1].split(' repeated deliveries')[0].split()[-1])
+        expect(0, output_check(), f'{before + 1} repeated deliveries')
+        print('PASS: with at-least-once delivery, no change was lost through a split and a crash, and the checkers '
+              'counted repeats', flush=True)
+        return
     if table:
         print('PASS: the AWS test plan ran offline: every change reached Kafka once and in order through a split and a '
               'crash, and the checkers caught loss, reordering and a duplicate', flush=True)

@@ -11,7 +11,7 @@ from connect_eos_ledger_rollover import NAME, TOPIC
 from connect_eos_rehearsal import create_table
 
 
-def exercise(root, kafka, work, run, emulator):
+def exercise(root, kafka, work, run, emulator, *, exactly_once=True):
     endpoint = f'http://127.0.0.1:{emulator}'
     stream = create_table(endpoint)
     directory = Path(work).resolve() / 'run'
@@ -26,8 +26,10 @@ def exercise(root, kafka, work, run, emulator):
             raise AssertionError(f'Expected {status} and {text!r} from {args}:\n{output}\n{logs}')
         print(output, flush=True)
 
-    prepare = ('prepare', directory, stream, '--emulator', endpoint)
-    call(1, 'Expected the stream ARN', 'prepare', directory, stream.replace('ddbkfcon-test-', 'orders-'), '--emulator', endpoint)
+    delivery = 'exactly-once' if exactly_once else 'at-least-once'
+    prepare = ('prepare', directory, stream, '--delivery', delivery, '--emulator', endpoint)
+    call(1, 'Expected the stream ARN', 'prepare', directory, stream.replace('ddbkfcon-test-', 'orders-'), '--delivery', delivery,
+         '--emulator', endpoint)
     call(1, 'Nothing was changed', *prepare, typed='wrong\n')
     call(0, 'Prepared and approved', *prepare, typed=stream.split('/')[1] + '\n')
     call(1, 'already exists', *prepare)
@@ -54,7 +56,7 @@ def exercise(root, kafka, work, run, emulator):
     if state['halted'] or state['kills'] < 1 or not 100 < state['reads'] < 100_000:
         raise AssertionError(f'Unexpected state: {state!r}')
 
-    # A duplicate in Kafka must end the run for good.
+    # A duplicate in Kafka must end the run for good, unless the connector may repeat changes.
     state['done'] = ['listing']
     (directory / 'state.json').write_text(json.dumps(state))
     planted = directory / 'planted.py'
@@ -74,6 +76,12 @@ raise SystemExit(runner.Runner({str(directory)!r}).run('steady'))
     classes.mkdir()
     run(['timeout', '60s', 'javac', '-cp', f'{kafka}/libs/*', '-d', str(classes), str(Path(root) / 'tests/connect-eos/RepeatLast.java')])
     done = subprocess.run([sys.executable, str(planted)], capture_output=True, text=True, timeout=400)
+    if not exactly_once:
+        if done.returncode or 'PASS steady' not in done.stdout:
+            raise AssertionError(f'A repeated change was not accepted: {done!r}')
+        call(0, 'repeated deliveries', 'status', directory)
+        print('PASS: the AWS test runner completed its short steps with at-least-once delivery, and accepted a repeat', flush=True)
+        return
     if done.returncode != 1 or 'STOPPED FOR GOOD: OutputCheck: FAILED: duplicated or reordered' not in done.stdout:
         raise AssertionError(f'The duplicate was missed: {done!r}')
     call(1, 'This run stopped for good', 'run', directory, '--until', 'steady')

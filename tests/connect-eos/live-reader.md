@@ -20,13 +20,14 @@ Before the post-commit case starts its worker, `StoredCheckpointProbe` runs that
 ## Shard rollover
 
 ```sh
-CONNECT_LEDGER_ROLLOVER_ONLY=1 bash scripts/test-connect-eos.sh --docker
+CONNECT_CONFIGURED_ROLLOVER_ONLY=1 bash scripts/test-connect-eos.sh --docker
 CONNECT_LEDGER_FROZEN_WORKER_ONLY=1 bash scripts/test-connect-eos.sh --docker
 CONNECT_SUPERVISED_PLUGIN_ONLY=1 bash scripts/test-connect-eos.sh --docker
 CONNECT_AWS_REHEARSAL_ONLY=1 bash scripts/test-connect-eos.sh --docker
+CONNECT_AWS_AT_LEAST_ONCE=1 bash scripts/test-connect-eos.sh --docker
 ```
 
-`LedgerRolloverFixture` joins the ledger, discovery and reader. The runner creates the ledger with the real `init` command, then starts a stream of two roots. One root splits into two children and the other later gets one child.
+`LedgerRolloverFixture` runs the connector, started from its configuration, on a stream of two roots. One root splits into two children and the other later gets one child.
 
 - **Crash 1:** the worker is killed after a parent's `SHARD_END` commits but before the ledger records it.
 - **Crash 2:** the worker halts after the ledger holds the children but before Connect is told to publish them.
@@ -39,13 +40,11 @@ The runner checks that every record is committed once, that children come after 
 
 ```sh
 CONNECT_CONFIGURED_START_ONLY=1 bash scripts/test-connect-eos.sh --docker
-CONNECT_CONFIGURED_ROLLOVER_ONLY=1 bash scripts/test-connect-eos.sh --docker
 ```
 
-Both run `ConfiguredSource`, the startup in the [approved design](../../docs/startup-design.md), with no `init` command or prepared topics. The worker keeps ordinary settings: JSON converters and the default message size. The stream is still in memory, and no other connector shares the worker.
+This runs `ConfiguredSource`, the startup in the [approved design](../../docs/startup-design.md), with no `init` command or prepared topics. The worker keeps ordinary settings: JSON converters and the default message size. The stream is still in memory, and no other connector shares the worker.
 
 - **Start:** Connect refuses five unsafe configurations and creates nothing. A first start at `LATEST` is killed before it delivers anything, then skips only the older change. A restart continues. With the witness topic deleted, and then the ledger topic too, the connector refuses to start and writes nothing.
-- **Rollover:** the shard rollover above, with the same crashes and ledger takeover.
 
 ## At least once
 
@@ -60,7 +59,7 @@ Each change must be delivered at least once, and first delivered in order, with 
 
 ## Limits
 
-- In the first two cases, source data, worker pins, ownership, freshness and retention evidence are synthetic. The supervised plugin case installs the real [supervised plugin](../../docs/supervised-aws-test.md) in a worker without a network. The rollover and frozen worker cases run that plugin's code with an in-memory stream, and check the running worker's real settings and JAR files. The frozen worker case stops a whole worker during a read, lets another finish the shard, then wakes the first. The head attestation is built from the observations it approves, so it is not evidence of a trustworthy authority.
+- In the first two cases, source data, worker pins, ownership, freshness and retention evidence are synthetic. The supervised plugin case installs the real [supervised plugin](../../docs/supervised-aws-test.md) in a worker without a network. The rollover and frozen worker cases run the same startup with an in-memory stream. The frozen worker case stops a whole worker during a read, lets another finish the shard, then wakes the first. The head attestation is built from the observations it approves, so it is not evidence of a trustworthy authority.
 - The rollover case uses the real age bound, but no stream here ever trims a record. There is no stale-writer or real DynamoDB Streams coverage.
 
 ## On a shared cluster

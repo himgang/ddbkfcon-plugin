@@ -1,12 +1,8 @@
 package io.github.himgang.ddbkfcon.connector;
 
-import io.github.himgang.ddbkfcon.coordination.FixedSlotOwnershipValidator.*;
 import io.github.himgang.ddbkfcon.coordination.LedgerDeployment;
-import io.github.himgang.ddbkfcon.coordination.SealedAlphaProfileValidator;
-import io.github.himgang.ddbkfcon.coordination.SealedAlphaProfileValidator.*;
 import io.github.himgang.ddbkfcon.coordination.ShardLedger;
 import io.github.himgang.ddbkfcon.coordination.ShardLedger.Entry;
-import io.github.himgang.ddbkfcon.coordination.StoredCheckpointReader;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -16,35 +12,26 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Comparator;
-import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Properties;
 import java.util.UUID;
-import java.util.stream.Collectors;
-import org.apache.kafka.common.config.ConfigDef;
-import org.apache.kafka.common.utils.AppInfoParser;
 import org.apache.kafka.connect.connector.ConnectorContext;
 import org.apache.kafka.connect.connector.Task;
 import org.apache.kafka.connect.errors.ConnectException;
-import org.apache.kafka.connect.source.ExactlyOnceSupport;
-import org.apache.kafka.connect.source.SourceConnector;
-import org.apache.kafka.connect.source.SourceRecord;
-import org.apache.kafka.connect.source.SourceTask;
 import software.amazon.awssdk.services.dynamodb.model.*;
 import software.amazon.awssdk.services.dynamodb.model.Record;
 import software.amazon.awssdk.services.dynamodb.streams.DynamoDbStreamsClient;
 
-/** Runs the supervised plugin against an in-memory stream, with gates that hold or crash it at chosen points.
- * Everything else is what the supervised plugin itself does. */
-public final class LedgerRolloverFixture extends SupervisedSource {
+/** Runs the connector, started from its configuration, against an in-memory stream, with gates that hold or crash it
+ * at chosen points. */
+public final class LedgerRolloverFixture {
     private static final String NAME = "ledger-rollover";
     private static final String STREAM =
             "arn:aws:dynamodb:us-east-1:000000000000:table/synthetic/stream/2026-01-01T00:00:00.000";
-    private static final LedgerDeployment.Settings SETTINGS = new LedgerDeployment.Settings(
-            NAME, STREAM, 2, NAME + "-output", NAME + "-offsets", NAME + "-witness", NAME + "-ledger");
-    /** Started from its configuration alone, with no init command or approval file. */
-    private static LedgerDeployment.Settings configured(ShardLedger.Delivery delivery) {
+
+    private LedgerRolloverFixture() { }
+
+    private static LedgerDeployment.Settings settings(ShardLedger.Delivery delivery) {
         return new LedgerDeployment.Settings(NAME, STREAM, 2, NAME + "-output", null, NAME + "-ddbkfcon-witness",
                 NAME + "-ddbkfcon-ledger", Integer.toString(LedgerDeployment.MAX_MESSAGE_BYTES), delivery);
     }
@@ -68,12 +55,6 @@ public final class LedgerRolloverFixture extends SupervisedSource {
         }
     }
 
-    @Override DynamoDbStreamsClient streams(String streamArn) { return new InMemoryStreams("connector"); }
-    @Override Duration interval() { return Duration.ofMillis(500); }
-    @Override public Class<? extends Task> taskClass() { return FixtureTask.class; }
-
-    @Override ConnectorContext observed(ConnectorContext connect) { return crashing(connect); }
-
     private static ConnectorContext crashing(ConnectorContext connect) {
         return new ConnectorContext() {
             @Override public void requestTaskReconfiguration() {
@@ -92,18 +73,11 @@ public final class LedgerRolloverFixture extends SupervisedSource {
         };
     }
 
-    public static final class FixtureTask extends SupervisedTask {
-        @Override DynamoDbStreamsClient streams(String streamArn) { return new InMemoryStreams(UUID.randomUUID().toString()); }
-        @Override Class<? extends SupervisedSource> plugin() { return LedgerRolloverFixture.class; }
-        @Override Clock clock() { return fixtureClock(); }
-    }
-
     /** The worker's clock appears to have moved on while it was stopped. */
     private static Clock fixtureClock() {
         return Files.exists(file("day-later")) ? Clock.offset(Clock.systemUTC(), Duration.ofHours(24)) : Clock.systemUTC();
     }
 
-    /** The startup that the public connector will use. */
     public static final class Configured extends ConfiguredSource {
         @Override DynamoDbStreamsClient streams(String streamArn) { return new InMemoryStreams("connector"); }
         @Override ConnectorContext observed(ConnectorContext connect) { return crashing(connect); }
@@ -209,24 +183,16 @@ public final class LedgerRolloverFixture extends SupervisedSource {
     /** Runner helper: "read" prints the ledger without disturbing its writer; "take" fences that writer. */
     public static final class Tool {
         public static void main(String[] args) {
-            Map<io.github.himgang.ddbkfcon.coordination.CheckpointWireCodec.Shard, Entry> entries;
-            if (args[1].equals("at-least-once")) {
-                entries = LedgerDeployment.read(client(args[0]), configured(ShardLedger.Delivery.AT_LEAST_ONCE), TIMEOUT);
-            } else if (args[1].equals("configured")) {
-                if (args[2].equals("take")) {
-                    try (var store = LedgerDeployment.openOrInitialize(client(args[0]), configured(ShardLedger.Delivery.EXACTLY_ONCE),
-                            binding -> { throw new IllegalStateException("no ledger"); }, TIMEOUT)) {
-                        entries = store.entries();
-                    }
-                } else {
-                    entries = LedgerDeployment.read(client(args[0]), configured(ShardLedger.Delivery.EXACTLY_ONCE), TIMEOUT);
-                }
-            } else if (args[2].equals("take")) {
-                try (var store = LedgerDeployment.open(client(args[0]), SETTINGS, args[1], TIMEOUT)) {
+            var settings = settings(args[1].equals("at-least-once") ? ShardLedger.Delivery.AT_LEAST_ONCE
+                    : ShardLedger.Delivery.EXACTLY_ONCE);
+            final Map<io.github.himgang.ddbkfcon.coordination.CheckpointWireCodec.Shard, Entry> entries;
+            if (args[2].equals("take")) {
+                try (var store = LedgerDeployment.openOrInitialize(client(args[0]), settings,
+                        binding -> { throw new IllegalStateException("no ledger"); }, TIMEOUT)) {
                     entries = store.entries();
                 }
             } else {
-                entries = LedgerDeployment.read(client(args[0]), SETTINGS, args[1], TIMEOUT);
+                entries = LedgerDeployment.read(client(args[0]), settings, TIMEOUT);
             }
             entries.values().stream().sorted(Comparator.comparing(entry -> entry.shard().shardId())).forEach(entry ->
                     System.out.println("ENTRY " + String.join(" ", entry.shard().shardId(), Integer.toString(entry.slot()),
