@@ -1,5 +1,7 @@
 # Design proposal: DynamoDB Streams source
 
+> **Historical.** This describes an early plan or experiment from December 2026 and is kept for its reasoning and sources. Much of it was replaced: see the [shard ledger](../shard-ledger.md) for the current design and the [AWS test results](../aws-test-results.md) for what was tested.
+
 **Status: unimplemented; all approaches and guarantees below require experiments.** No compatibility, delivery semantics, throughput, or support level has been established.
 
 ## Scope

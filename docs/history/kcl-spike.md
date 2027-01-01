@@ -1,5 +1,7 @@
 # Offline KCL feasibility spike
 
+> **Historical.** This describes an early plan or experiment from December 2026 and is kept for its reasoning and sources. Much of it was replaced: see the [shard ledger](../shard-ledger.md) for the current design and the [AWS test results](../aws-test-results.md) for what was tested.
+
 ## Decision status
 
 **Open; no safe checkpoint/commit protocol has been demonstrated.** The experiment shows that an adapter-created scheduler can reach local coordination operations, and that an early lease-factory substitution does not survive adapter setup. It does not establish a viable integration, delivery guarantee, production readiness, or fail-closed behavior in general. No AWS production service was used. This is a spike, not a claim that the connector implements the proposed protocol.

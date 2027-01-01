@@ -1,5 +1,7 @@
 # Connector foundation handover
 
+> **Historical.** This describes an early plan or experiment from December 2026 and is kept for its reasoning and sources. Much of it was replaced: see the [shard ledger](../shard-ledger.md) for the current design and the [AWS test results](../aws-test-results.md) for what was tested.
+
 ## Objective and status
 
 Build a Kafka Connect source for changes from existing DynamoDB Streams, without a DynamoDB lease table. This is not a snapshot/backfill or sink. The intended direction is Kafka-based coordination with Connect offsets as the proposed recovery authority, rather than KCL's DynamoDB-backed coordination. The coordination protocol, ownership, fencing, and checkpoint integration are **not implemented or proven**. Choosing Kafka as a coordination store does not itself solve those problems. The KCL investigation and direct Streams SDK alternative remain research, not an approved production architecture; see [design](design.md), [direct SDK spike](direct-sdk-spike.md), and [checkpoint protocol](checkpoint-protocol.md).
@@ -11,7 +13,7 @@ At handover the branch is `feat/connector-foundation`; the inspected baseline is
 ## Code and evidence map
 
 - `ddbkfcon-connector/src/main/java/io/github/himgang/ddbkfcon/connector/`: fail-closed connector/task, configuration, source position codec, iterator request factory, discovery accumulator, page decoder and failure classifier.
-- `ddbkfcon-connector/src/main/java/io/github/himgang/ddbkfcon/`: event conversion, Debezium-style formatting and Connect source record construction; see [format](debezium-style-format.md) and [position codec](source-position-codec.md).
+- `ddbkfcon-connector/src/main/java/io/github/himgang/ddbkfcon/`: event conversion, Debezium-style formatting and Connect source record construction; see [format](../debezium-style-format.md) and [position codec](../source-position-codec.md).
 - `ddbkfcon-kcl-connect/`: shard assignment planner and offline KCL/direct SDK research tests; not a production coordination implementation. `docs/kcl-spike.md` records version-specific KCL observations.
 - `docs/checkpoint-protocol.md`, `docs/retention-continuity.md`, and `docs/config-safety.md`: unresolved durability, retention and configuration release gates.
 - `tests/connect-eos/` and `scripts/test-connect-eos.sh`: synthetic Kafka Connect worker experiments. `scripts/test-local-streams-connect.sh` combines a test-only source with DynamoDB Local; neither runs the production connector.
@@ -23,7 +25,7 @@ At handover the branch is `feat/connector-foundation`; the inspected baseline is
 - In a bounded Kafka Connect 3.9.1 synthetic EOS experiment, an explicitly requested abort left a source offset durable while the corresponding marker was absent from read-committed output. Filtering experiments likewise show that a completion marker/offset alone does not prove every parent record reached output. These are scoped counterexamples, not claims about every configuration.
 - Two synthetic task IDs claiming the same source partition produced visible output under EOS: task-incarnation fencing is not a logical shard lease. Ownership, epochs, stale owners and parent-before-child completion need an explicit, tested protocol.
 - A ConfigProvider experiment demonstrated that a previously validated transform policy could change across task restart without an observed policy callback. Fixture-only validation is not a production safety control; see `tests/connect-eos/README.md`.
-- DynamoDB Streams retention is finite (24 hours); a durable offset alone cannot establish continuous retained history. Expired or ambiguous continuity needs an operator-visible failure and independently designed recovery, not silent advancement. Stream identity must distinguish stream recreation; shard completion must not precede durable parent handling. See [retention continuity](retention-continuity.md).
+- DynamoDB Streams retention is finite (24 hours); a durable offset alone cannot establish continuous retained history. Expired or ambiguous continuity needs an operator-visible failure and independently designed recovery, not silent advancement. Stream identity must distinguish stream recreation; shard completion must not precede durable parent handling. See [retention continuity](../retention-continuity.md).
 - KCL/adapter source inspection found coordination-table dependencies outside a simple lease-factory override and a `SHARD_END` constraint. Those observations are version-specific, not runtime proof. Dependency exclusions and actual target worker/plugin classloading also remain unvalidated; see [design](design.md).
 - Local and synthetic observations are bounded: they do not prove real AWS behavior, general fencing, crash recovery, or exactly-once/at-least-once delivery. Read each experiment's caveats before drawing conclusions.
 
@@ -56,7 +58,7 @@ JAVA_HOME=/path/to/jdk-25 KAFKA_HOME=/path/to/kafka_2.13-3.9.1 \
   PATH=/path/to/jdk-25/bin:/path/to/maven/bin:$PATH scripts/test-local-streams-connect.sh
 ```
 
-For the separate DynamoDB Local SDK integration, set `JAVA_HOME`, `MAVEN_HOME`, and `DDB_LOCAL_ARCHIVE` to the JDK, Maven distribution, and pinned archive, then run `scripts/test-dynamodb-local.sh`. The expected archive SHA-256 and its provenance limitation are documented in [the local test](dynamodb-local-stream-test.md). These wrappers build offline and run trusted code; namespace isolation is not a filesystem or Unix-socket sandbox. Use no real credentials or sensitive data; cleanup is best effort. Consult the linked test documentation for other prerequisites, restrictions and what each assertion does and does not prove. Docker Compose smoke tests are separate and do not establish connector end-to-end behavior.
+For the separate DynamoDB Local SDK integration, set `JAVA_HOME`, `MAVEN_HOME`, and `DDB_LOCAL_ARCHIVE` to the JDK, Maven distribution, and pinned archive, then run `scripts/test-dynamodb-local.sh`. The expected archive SHA-256 and its provenance limitation are documented in [the local test](../dynamodb-local-stream-test.md). These wrappers build offline and run trusted code; namespace isolation is not a filesystem or Unix-socket sandbox. Use no real credentials or sensitive data; cleanup is best effort. Consult the linked test documentation for other prerequisites, restrictions and what each assertion does and does not prove. Docker Compose smoke tests are separate and do not establish connector end-to-end behavior.
 
 ## Remaining work and recommended sequence
 

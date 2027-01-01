@@ -23,8 +23,8 @@ CONNECT_REAL_FIXED_SLOT_ONLY=1 bash scripts/test-connect-eos.sh --docker
 Continuation is `900719925474099303` for slot 0 and `900719925474099304` for slot 1 (the next entry per slot in the fixture's interleaved sequence). The final bounded output read must contain exactly the original and continuation for each slot, in per-slot order, with four distinct task UUIDs and no duplicates; no cross-slot ordering is imposed. The backing-topic read must contain exactly the two rounds on the same raw offset keys, and REST must return only the latest exact offset for each key. The disposable compacted offsets topic has a one-hour minimum compaction lag to keep both rounds observable during the test. This checks an orderly same-worker stop/resume, not worker process restart, real-source recovery, transaction atomicity, or production authorization. The live observations are worker REST, the Connect offset reader, and committed broker records; worker pins, ownership, witness, recovery authority and retention evidence remain fabricated.
 
 ```sh
-cd /home/himgang/code/ddbkfcon-plugin
-cache=/home/himgang/code/.ddbkfcon-e2e
+# From the repository root. cache is a folder holding the JDK, Kafka, Maven and an offline Maven repository.
+cache=/path/to/tool-cache
 export JAVA_HOME="$cache/jdk-25.0.5.1" KAFKA_HOME="$cache/kafka_2.13-3.9.1"
 export PATH="$JAVA_HOME/bin:$cache/apache-maven-3.9.11/bin:$PATH"
 export CONNECT_EOS_M2="$cache/m2" CONNECT_EOS_DOCKER_IMAGE=python:3.12-slim-bookworm
@@ -49,8 +49,8 @@ CONNECT_REAL_FIXED_SLOT_CHECKPOINT_ONLY=1 bash scripts/test-connect-eos.sh --doc
 `CONNECT_REAL_FIXED_SLOT_CRASH_ONLY=1` waits for the exact committed progress checkpoint history, witnesses, output, and REST offsets with the terminal gate closed. It kills only the owned Connect worker group, checks the worker was killed, and starts one replacement against the same live broker, worker configuration and topics without reposting the connector. No producers are raced. The replacement slots must read their exact versioned progress checkpoint from Connect's offset reader under the same source-partition keys; missing or incorrect checkpoints fail closed. The runner rechecks the exact progress state before releasing the terminal gate. The final read must show only the original two output records, one progress and one terminal witness per shard in order, exactly two backing entries per shard on the same raw keys, and exactly the terminal REST offsets. This checks that committed progress is not replayed and that the replacement can finish with the correct predecessor. It does not exercise abort/replay of an in-flight transaction or establish live witness-based authorization: the runner observes actual committed witnesses, but the task's admission witness and authority are still fabricated.
 
 ```sh
-cd /home/himgang/code/ddbkfcon-plugin
-cache=/home/himgang/code/.ddbkfcon-e2e
+# From the repository root. cache is a folder holding the JDK, Kafka, Maven and an offline Maven repository.
+cache=/path/to/tool-cache
 export JAVA_HOME="$cache/jdk-25.0.5.1" KAFKA_HOME="$cache/kafka_2.13-3.9.1"
 export PATH="$JAVA_HOME/bin:$cache/apache-maven-3.9.11/bin:$PATH"
 export CONNECT_EOS_M2="$cache/m2" TMPDIR="$cache" PYTHONDONTWRITEBYTECODE=1
@@ -74,6 +74,6 @@ CONNECT_REAL_FIXED_SLOT_PRECOMMIT_CRASH_ONLY=1 bash scripts/test-connect-eos.sh 
 Offline staging (including replay equality, commit gating, in-memory offset checks, and an independent V1 wire oracle), after `mvn -o package` and offline runtime classpath generation as in `scripts/test-connect-eos.sh`:
 
 ```sh
-work=$(mktemp -d /home/himgang/code/.ddbkfcon-e2e/real-slot.XXXXXX)
+work=$(mktemp -d "${TMPDIR:-/tmp}/real-slot.XXXXXX")
 PYTHONDONTWRITEBYTECODE=1 python3 scripts/connect_eos_real_fixed_slot.py "$PWD" "$work"
 ```
