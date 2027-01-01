@@ -4,7 +4,7 @@
 `StreamEventConverter.convert`. It is **inspired by**, but is not compatible with
 or an implementation of, an official Debezium connector or wire contract. It
 does not create a `SourceRecord`, assign a topic, partition, source offset, or
-checkpoint, or wire itself into the runtime. Checkpoint safety remains unresolved.
+checkpoint, or wire itself into the runtime. Checkpoints are handled by the [reader](shard-ledger.md), not here.
 No snapshot or tombstone events are produced.
 
 ## Provisional SourceRecord assembly
@@ -39,8 +39,9 @@ and value as UTF-8 JSON bytes (`EventJson`, fields in the order below) with the
 versioned `checkpoint` source offset, because binary witnesses share the
 connector's converters. A profile for this path must pin
 `org.apache.kafka.connect.converters.ByteArrayConverter` for keys and values;
-`JsonConverter` would base64-encode the bytes. Only the synthetic
-[live reader fixture](../tests/connect-eos/live-reader.md) exercises it in a worker.
+`JsonConverter` would base64-encode the bytes. The
+[live reader fixture](../tests/connect-eos/live-reader.md) and the
+[AWS test](aws-test-results.md) exercised it in a worker.
 
 ## Contract
 

@@ -1,8 +1,10 @@
 # Connect/KCL checkpoint bridge: design gate
 
+> **Historical.** This describes an early plan or experiment from December 2026 and is kept for its reasoning and sources. Much of it was replaced: see the [shard ledger](../shard-ledger.md) for the current design and the [AWS test results](../aws-test-results.md) for what was tested.
+
 **Status: unresolved; fail closed.** This is not an implemented protocol or a delivery guarantee. The repo pins Kafka Connect 3.9.1, KCL 3.5.1, and DynamoDB Streams adapter 2.6.0. Source inspection establishes that a post-commit notification exists, but not that its callback identifies the offsets committed. A bridge based only on `commit()`/`commitRecord()` is not established. Do not enable the connector, advance a KCL checkpoint, or advertise at-least-once/exactly-once based on this document. No AWS writes were performed. See `design.md` and `kcl-spike.md` for other control-plane risks.
 
-The separate [retention continuity release gate](retention-continuity.md) applies even if the checkpoint bridge is eventually proven; durable offsets alone do not establish retained history.
+The separate [retention continuity release gate](../retention-continuity.md) applies even if the checkpoint bridge is eventually proven; durable offsets alone do not establish retained history.
 
 ## Invariants and identities
 
@@ -50,7 +52,7 @@ This is a **conditional single-worker strategy**, not established implementation
 ## Failure windows and policy
 
 * Crash before output/offset durability: KCL remains behind; replay is required. Crash after Connect commit but before KCL checkpoint: replay is possible; deduplication/EOS claims require separate proof. Crash after KCL checkpoint: restart must not skip beyond durable Connect state. Offset rewind/deletion while KCL is ahead is a distinct unsafe operational case, not automatically repaired.
-* Filtered SMT records, conversion failures and tolerated producer failures are not equivalent to successful delivery. Default design gate: prohibit lossy transforms/error tolerance, and reject null-metadata callbacks as unsafe until a verifiable policy covers them. Connector validation and start checks alone are insufficient: see the [dynamic configuration safety gap and proposed administrative controls](config-safety.md). Asynchronous observation alone may be too late to stop Connect committing later offsets.
+* Filtered SMT records, conversion failures and tolerated producer failures are not equivalent to successful delivery. Default design gate: prohibit lossy transforms/error tolerance, and reject null-metadata callbacks as unsafe until a verifiable policy covers them. Connector validation and start checks alone are insufficient: see the [dynamic configuration safety gap and proposed administrative controls](../config-safety.md). Asynchronous observation alone may be too late to stop Connect committing later offsets.
 * The candidate protocol must not intentionally request transaction aborts. That restriction does not establish safety for other transaction aborts, failures, filters or error paths; each needs independent analysis and tests under a trusted deployment.
 * Ownership handoff, split-brain, checkpoint throttling, shutdown, interrupted waits and ambiguous commit outcomes all retain the previous safe checkpoint and fail closed. Do not assume retries are safe without KCL fencing and idempotency evidence. Retention expiry is operator-visible data loss risk, never a silent reset.
 
@@ -94,7 +96,7 @@ The test uses the real Kafka Connect 3.9.1 `KafkaOffsetBackingStore`, real produ
 
 ## Connector-requested abort counterexample
 
-The [actual Connect 3.9.1 EOS worker experiment and run instructions](../tests/connect-eos/README.md#distributed-connect-eos-restart-experiment) describe a synthetic source, not the production connector or AWS. After its marker reached the broker and was observed with `read_uncommitted`, its empty second poll explicitly called `SourceTaskContext.transactionContext().abortTransaction()`. The observed aborted marker was absent from `read_committed`, yet its source offset was durable in the read-committed backing topic and REST. A separate control marker and offset committed. After restart, a healthy task read both exact offsets and continued polling; output and offsets remained as observed for a bounded interval of at least 15 seconds. The fixture stops replay based on recovered offsets; this does not establish automatic retry or exclude later replay or failure.
+The [actual Connect 3.9.1 EOS worker experiment and run instructions](../../tests/connect-eos/README.md#distributed-connect-eos-restart-experiment) describe a synthetic source, not the production connector or AWS. After its marker reached the broker and was observed with `read_uncommitted`, its empty second poll explicitly called `SourceTaskContext.transactionContext().abortTransaction()`. The observed aborted marker was absent from `read_committed`, yet its source offset was durable in the read-committed backing topic and REST. A separate control marker and offset committed. After restart, a healthy task read both exact offsets and continued polling; output and offsets remained as observed for a bounded interval of at least 15 seconds. The fixture stops replay based on recovered offsets; this does not establish automatic retry or exclude later replay or failure.
 
 Consequently, even a durable completion offset read by a healthy restarted task is not proof that its corresponding marker was delivered. This demonstrates the connector-requested abort path, consistent with the separate-offset-commit handling in [K5]; it makes no claim that arbitrary aborts, crashes or transaction failures behave the same. The proposed bridge must prohibit intentionally requesting aborts and must separately resolve filtering, errors, other transaction outcomes and trusted deployment controls before any checkpoint can be authorized.
 

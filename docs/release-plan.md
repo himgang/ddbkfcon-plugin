@@ -6,13 +6,7 @@ There are two separate goals. **The owner decided on 1 January 2027 to make this
 
 ## Goal 1: make the source public
 
-The connector still refuses to start, and the README says so. Still to do:
-
-| | Work |
-|---|---|
-| 1 | Rewrite the README and remove or mark outdated documents |
-| 2 | Remove paths of one machine from `AGENTS.md` and the test documents |
-| 3 | Add a security policy |
+Done. The connector still refuses to start, and the README says so.
 
 ## Goal 2: a first version that people can run
 
@@ -32,8 +26,7 @@ The connector still refuses to start, and the README says so. Still to do:
 
 ## Recommended order
 
-1. The rest of goal 1.
-2. The rest of goal 2, in the order listed. Item 2 starts with a short design for the owner to approve.
+The rest of goal 2, in the order listed. Item 2 starts with a short design for the owner to approve.
 
 ## Question for the owner
 

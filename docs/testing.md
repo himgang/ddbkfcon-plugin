@@ -1,10 +1,36 @@
-# Local infrastructure smoke test
+# Testing
 
-This stack starts a single-node Kafka KRaft broker, a distributed Kafka Connect
-worker, and AWS DynamoDB Local. The pinned containers and the infrastructure
-smokes below have been run successfully. **No connector exists in this
-repository**, so neither connector compatibility nor a DynamoDB-to-Kafka
-end-to-end path has been tested.
+None of these tests contacts AWS. CI runs the first two groups on every pull request.
+
+## Build and unit tests
+
+With JDK 25, Maven and Python 3:
+
+```sh
+mvn clean verify
+python3 -m unittest discover -s tests/connect-eos -p 'test_*.py'
+```
+
+`mvn verify` also runs a licence check. It reads the declared licence names of compile, runtime, provided and system dependencies, including transitive ones, and fails on a name that is missing or not allowed. It is not a legal review.
+
+## Live Kafka tests
+
+`scripts/test-connect-eos.sh --docker` starts a real Kafka 3.9.1 broker and Connect workers in a container without a network. Each mode tests one behaviour, such as crash recovery, a frozen worker or a shard rollover.
+
+- [Setup and the older modes](../tests/connect-eos/README.md)
+- [The reader in a live worker](../tests/connect-eos/live-reader.md)
+- [DynamoDB Local and LocalStack](../tests/connect-eos/emulators.md)
+- [All modes that CI runs](../.github/workflows/connect-fixtures.yml)
+
+## DynamoDB Local archive tests
+
+[An older, opt-in test](dynamodb-local-stream-test.md) of stream reads. It needs an archive with a pinned checksum, and CI does not run it.
+
+## Local infrastructure smoke test
+
+This Compose stack starts a single-node Kafka broker, a Kafka Connect worker and
+DynamoDB Local. It checks that they start and respond, **not** that the
+connector works.
 
 Requirements: Docker Engine with Compose v2, Python 3, free loopback ports
 18000 and 18083, and internet access to pull images. The pinned
@@ -50,8 +76,8 @@ port configuration.
 
 Future plugins can be placed in separate subdirectories of
 `integration/plugins` and the Connect service restarted. The mount is read-only;
-install the plugin and its dependencies there, never credentials. No connector
-is shipped and plugin/runtime compatibility is unverified. In-container endpoints
+install the plugin and its dependencies there, never credentials. The
+public connector refuses to start. In-container endpoints
 are `kafka:9092`, `http://dynamodb:8000`, and `http://connect:8083`.
 Kafka is not exposed on the host. Connect and DynamoDB ports bind only to
 localhost; avoid running untrusted workloads on the same machine/network.
@@ -66,17 +92,3 @@ real AWS credentials in this stack or its plugin directory.
 DynamoDB Local is not AWS production: ARN semantics, throttling, shard lifecycle,
 checkpoint behavior and stream retention must be validated against real AWS.
 In-memory data is lost on restart, and single-node Kafka has no fault tolerance.
-
-Connect uses the Confluent image's normal entrypoint and `CONNECT_*` environment
-variables. Once a real Java 25 connector exists, build it for release 25, place
-it and its dependencies in an isolated plugin directory, restart Connect, and
-verify its expected class appears in `curl -fsS http://127.0.0.1:18083/connector-plugins`.
-Discovery alone does not prove connector operation. No such plugin is currently
-available to test.
-
-Run validation unit tests, including optimized Python, with:
-
-```sh
-python3 -m unittest discover -s tests
-python3 -O -m unittest discover -s tests
-```

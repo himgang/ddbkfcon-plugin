@@ -1,5 +1,7 @@
 # Direct SDK fallback: offline safety thought experiment
 
+> **Historical.** This describes an early plan or experiment from December 2026 and is kept for its reasoning and sources. Much of it was replaced: see the [shard ledger](../shard-ledger.md) for the current design and the [AWS test results](../aws-test-results.md) for what was tested.
+
 This is research only, not an approved architecture change or a working connector. `DirectShardLifecycleResearchTest` is an isolated in-memory model under test sources. It makes no SDK calls, has no runtime wiring, and makes no claim that Kafka Connect provides fencing or that any connector guarantees hold.
 
 The model assumes one task per epoch, explicitly cancelled before a replacement epoch is allowed to operate. Cancellation is a local boolean, not proof of distributed fencing: real asynchronous requests, callbacks, in-flight records, producer writes and offset commits may outlive a task. A real design must establish and test ownership, cancellation and fencing at every side-effect boundary.
@@ -50,7 +52,7 @@ AWS [GetRecords](https://docs.aws.amazon.com/amazondynamodb/latest/APIReference/
 
 Throttling and GetRecords limit-exceeded are distinct observations, not instructions to repeat a request or guarantees that its current position is idempotent. Limit exceeded may also mean an invalid request limit or too many shard readers; it is not unconditionally throttling. Any future bounded backoff must account for SDK retries already performed and operation-specific safety, rather than blindly adding a retry loop. A signal establishes neither retention completeness nor delivery guarantees. No runtime wiring, AWS service calls or network tests were added.
 
-The [retention continuity release gate](retention-continuity.md) specifies the evidentiary limits and candidate operating envelope; it remains unresolved.
+The [retention continuity release gate](../retention-continuity.md) specifies the evidentiary limits and candidate operating envelope; it remains unresolved.
 
 ## Fallback production acceptance gates
 

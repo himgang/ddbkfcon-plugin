@@ -1,41 +1,76 @@
 # ddbkfcon-plugin
 
-ddbkfcon-plugin: a Kafka Connect source connector for Amazon DynamoDB Streams.
+A Kafka Connect source connector that copies changes from Amazon DynamoDB Streams into Kafka. It keeps all of its progress in Kafka, so it needs no DynamoDB lease table.
 
-## Status
+> **Not usable yet.** The public connector deliberately refuses to start, and nothing has been released. The [release plan](docs/release-plan.md) lists what is missing.
 
-**Not usable yet.** The public connector deliberately refuses to start, and nothing has been released. A separate test plugin built from the same code passed a [three-day test against DynamoDB Streams](docs/aws-test-results.md) on one small table. The [release plan](docs/release-plan.md) lists what is missing. There is no supported connector configuration, deployment artifact, snapshot, or sink. The Maven group ID is `io.github.himgang`, but nothing has been published under it.
+## What it is designed to do
 
-Building requires JDK 25, Maven, and Python 3. The project targets Java 25; compatibility with Kafka Connect workers or particular dependencies has not been established.
+- **Deliver each change once,** using Kafka Connect's exactly-once support for source connectors. Consumers must read with `isolation.level=read_committed`.
+- **Keep the order of changes to each item.** A child shard is read only after its parent is finished.
+- **Stop rather than skip.** DynamoDB deletes stream records after 24 hours. If changes may have gone unread for 23 hours, or saved progress is missing or damaged, the connector halts and says why.
 
-The proposed scope is change events from DynamoDB Streams into Kafka Connect, not an initial table snapshot or writes back to DynamoDB. See [the design](docs/design.md) for correctness risks, dependency experiments, and fallback options. In particular, DynamoDB Streams data expires after 24 hours. The connector is designed to stop before it could skip expired changes, but it cannot recover them.
+It does not take a snapshot of existing items, recover expired changes, or write to DynamoDB.
 
-## Prior art
+## How it works
 
-- [Trustpilot's Kafka Connect DynamoDB](https://github.com/trustpilot/kafka-connect-dynamodb) is an existing DynamoDB source connector and a reference for independent evaluation; it is not evidence that this proposed design is compatible or correct.
-- The [AWS DynamoDB Streams Kinesis Adapter](https://github.com/awslabs/dynamodb-streams-kinesis-adapter) is an upstream integration reference, not an implementation of this connector.
+| Kafka topic | Holds |
+|---|---|
+| Output | One JSON event for each change |
+| Offsets | Kafka Connect's own record of progress |
+| Witness | A second record of progress, committed in the same transaction as the events |
+| Ledger | Every known shard, the task slot that reads it, and whether it is planned, started or finished |
 
-Assess prior art and its licenses independently before reuse.
+An operator creates the ledger once with an `init` command. After that, the connector finds new shards itself and gives each to a fixed task slot. After a restart or crash, a task continues only if the offset, witness and ledger agree. Kafka's transaction fencing stops an old worker that wakes up late from writing.
+
+The [shard ledger](docs/shard-ledger.md) explains the design and its recovery rules.
+
+## Events
+
+Each event's key holds the stream's ARN and the item's key, so all changes to one item go to the same Kafka partition. The value has the item before and after the change:
+
+```json
+{
+  "version": 1,
+  "op": "u",
+  "before": {"id": {"type": "S", "data": "42"}, "count": {"type": "N", "data": "1"}},
+  "after": {"id": {"type": "S", "data": "42"}, "count": {"type": "N", "data": "2"}},
+  "source": {"event_type": "MODIFY", "sequence_number": "...", "creation_time": "..."}
+}
+```
+
+`op` is `c`, `u` or `d`. `source` is shortened here. The format resembles Debezium's but is not compatible with it. See the [full format](docs/debezium-style-format.md).
+
+## What has been tested
+
+A separate test plugin, built from the same code, ran for three days against one small DynamoDB table in December 2026. All 142,266 changes it was meant to deliver arrived once and in order, through killed and frozen workers, throttling and shard changes. After a day offline it refused to continue, as designed.
+
+That table only ever had one open shard at a time, and Kafka had a single broker. Several shards at once were tested only with simulated streams. The [results](docs/aws-test-results.md) list what was and was not shown.
+
+## Build
+
+You need JDK 25, Maven and Python 3. Kafka Connect 3.9.1 is the only version the connector has run on.
+
+```sh
+mvn clean verify
+```
+
+This needs no AWS account. [Testing](docs/testing.md) covers the tests that use a real Kafka broker and the DynamoDB emulators.
+
+## Documentation
+
+- **Design:** [shard ledger](docs/shard-ledger.md), [design review](docs/design-review.md), [source positions](docs/source-position-codec.md), [event format](docs/debezium-style-format.md)
+- **Safety:** [retention](docs/retention-continuity.md), [configuration](docs/config-safety.md)
+- **AWS test:** [results](docs/aws-test-results.md), [setup and cost](docs/aws-test-setup.md), [running it](docs/aws-test-run.md), [test plugin](docs/supervised-aws-test.md)
+- **Background:** [early plans and experiments](docs/history), including why the connector does not use the Kinesis Client Library
+
+## Related projects
+
+- [AWS DynamoDB Streams Kinesis Adapter](https://github.com/awslabs/dynamodb-streams-kinesis-adapter) reads the same streams through the Kinesis Client Library.
+- [Trustpilot's kafka-connect-dynamodb](https://github.com/trustpilot/kafka-connect-dynamodb) is another source connector for DynamoDB.
 
 ## Contributing and license
 
-The validate-phase license gate checks every declared license name for resolved
-compile, runtime, provided and system dependencies, including transitives.
-It reads reactor POMs before the local repository, avoiding stale installed
-reactor metadata. This is a conservative raw-POM check, not Maven's effective
-model: it follows literal parent coordinates and inherits license declarations,
-but rejects expressions in license names, parent coordinates and reactor
-coordinates rather than interpolating them. Such projects require explicit,
-literal metadata. Test-scope nodes are excluded but their descendants are
-still traversed. Maven omits the children field for an empty root; the build
-normalizes it only for a verified parentless, profile-free, dependency-free
-aggregator. The check is not a legal review of distributed artifacts.
+See [CONTRIBUTING.md](CONTRIBUTING.md) and the [Code of Conduct](CODE_OF_CONDUCT.md). Commits need a Developer Certificate of Origin sign-off. Report vulnerabilities [privately](SECURITY.md).
 
-See [CONTRIBUTING.md](CONTRIBUTING.md), [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md), [LICENSE](LICENSE), and [NOTICE](NOTICE). Contributions require a Developer Certificate of Origin sign-off.
-
-## Local infrastructure smoke test
-
-A Docker Compose environment exercises Kafka Connect readiness and DynamoDB
-Local Streams, **not connector end-to-end behavior**. See
-[local testing](docs/testing.md) for prerequisites, commands, cleanup, and
-limitations.
+Licensed under the [Apache License 2.0](LICENSE). See also [NOTICE](NOTICE).
