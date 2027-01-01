@@ -2,7 +2,7 @@
 
 **Passed, 27 to 30 December 2026.** The [supervised plugin](supervised-aws-test.md) built from commit `4902d78` read one disposable table in `ap-south-1`. Every change it was meant to deliver, 142,266 in all, reached Kafka once and in order per key. The table and roles have been deleted.
 
-This is one run, with made-up data, on one small table and one machine with a single Kafka broker. The public connector still refuses to start.
+This is one run, with made-up data, on one small table and one machine with a single Kafka broker. It used an earlier startup than the connector has now, and exactly-once delivery.
 
 ## Steps
 

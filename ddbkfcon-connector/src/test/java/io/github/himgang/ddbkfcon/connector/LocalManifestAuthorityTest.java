@@ -89,22 +89,21 @@ public class LocalManifestAuthorityTest {
         var discovered = Set.of("a", "b");
         var plan = reopened.recover(discovered);
         assertEquals(plan, published);
-        var connector = new DdbSourceConnector(() -> reopened.trustedEvidence(discovered));
+        var connector = new FixedSlotConnector(() -> reopened.trustedEvidence(discovered));
         assertThrows(ConnectException.class, () -> connector.taskConfigs(2));
         var tampered = new java.util.HashMap<>(CONNECTOR);
         tampered.put("topic", "wrong-topic");
         assertThrows(ConnectException.class, () -> connector.start(tampered));
         assertThrows(ConnectException.class, () -> connector.taskConfigs(2));
         connector.start(CONNECTOR);
-        assertEquals(connector.taskClass(), DdbSourceTask.class);
         assertThrows(ConnectException.class, () -> connector.taskConfigs(1));
         assertEquals(connector.taskConfigs(2), plan.configs());
         connector.stop();
         assertThrows(ConnectException.class, () -> connector.taskConfigs(2));
-        var disabled = new DdbSourceConnector();
+        var disabled = new FixedSlotConnector();
         assertThrows(ConnectException.class, () -> disabled.start(CONNECTOR));
         assertThrows(ConnectException.class, () -> disabled.taskConfigs(2));
-        var disabledTask = new DdbSourceTask();
+        var disabledTask = new FixedSlotTask();
         assertThrows(ConnectException.class, () -> disabledTask.start(plan.configs().get(0)));
         assertThrows(ConnectException.class, disabledTask::poll);
         assertEquals(plan.configs().stream().map(c -> c.get("assigned.shards")).toList(), List.of("a", "b"));
@@ -168,21 +167,21 @@ public class LocalManifestAuthorityTest {
         assertThrows(ConnectException.class, missing::poll);
     }
 
-    private static void rejectPoll(DdbSourceTask task, Map<String, String> config) {
+    private static void rejectPoll(FixedSlotTask task, Map<String, String> config) {
         task.start(config);
         assertThrows(ConnectException.class, task::poll);
     }
 
-    private static DdbSourceTask task(LocalManifestAuthority reopened, Set<String> discovered, int slot,
+    private static FixedSlotTask task(LocalManifestAuthority reopened, Set<String> discovered, int slot,
             Shard shard, Reads reads, Authority authority, Instant now,
             RetentionAdmissionGate.VerifiedEvidence retention, Consumer<Checkpoint> reader) {
         return task(reopened, discovered, INITIAL, slot, shard, reads, authority, now, retention, reader);
     }
 
-    private static DdbSourceTask task(LocalManifestAuthority reopened, Set<String> discovered, Manifest cutHead,
+    private static FixedSlotTask task(LocalManifestAuthority reopened, Set<String> discovered, Manifest cutHead,
             int slot, Shard shard, Reads reads, Authority authority, Instant now,
             RetentionAdmissionGate.VerifiedEvidence retention, Consumer<Checkpoint> reader) {
-        return new DdbSourceTask(new SyntheticFixedSlotRuntime(slot, () -> reopened.trustedEvidence(discovered),
+        return new FixedSlotTask(new SyntheticFixedSlotRuntime(slot, () -> reopened.trustedEvidence(discovered),
                 () -> new SyntheticFixedSlotRuntime.ReadCut(cutHead, retention,
                         Map.of(shard, new SyntheticFixedSlotRuntime.Recovery(reads, Map.of(), authority))),
                 Clock.fixed(now, ZoneOffset.UTC),

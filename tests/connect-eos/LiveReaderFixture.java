@@ -57,7 +57,7 @@ public final class LiveReaderFixture extends SourceConnector {
             "status.storage.topic", "synthetic-status", "key.converter", "synthetic-key",
             "value.converter", "synthetic-value", "header.converter", "synthetic-header",
             "config.providers", "", "exactly.once.source.support", "enabled");
-    private final DdbSourceConnector delegate = new DdbSourceConnector(LiveReaderFixture::evidence);
+    private final FixedSlotConnector delegate = new FixedSlotConnector(LiveReaderFixture::evidence);
 
     private static String env(String name) { return System.getenv("DDBKFCON_LIVE_" + name); }
 
@@ -89,7 +89,7 @@ public final class LiveReaderFixture extends SourceConnector {
     }
     @Override public void stop() { delegate.stop(); }
     @Override public ConfigDef config() { return new ConfigDef(); }
-    @Override public String version() { return delegate.version(); }
+    @Override public String version() { return new DdbSourceConnector().version(); }
     // Asks the injected production connector, so this also covers its own exactly-once declaration.
     @Override public ExactlyOnceSupport exactlyOnceSupport(Map<String, String> properties) {
         return delegate.exactlyOnceSupport(properties);
@@ -118,7 +118,7 @@ public final class LiveReaderFixture extends SourceConnector {
     }
 
     public static final class FixtureTask extends SourceTask {
-        private DdbSourceTask delegate;
+        private FixedSlotTask delegate;
         private StoredEvidence stored;
         private boolean commitPending;
 
@@ -128,7 +128,7 @@ public final class LiveReaderFixture extends SourceConnector {
             int slot = Integer.parseInt(config.get("alpha.slot"));
             stored = new StoredEvidence(slot);
             var client = new InMemoryStreams(slot, UUID.randomUUID().toString());
-            delegate = new DdbSourceTask(SyntheticFixedSlotRuntime.withSdk(slot, LiveReaderFixture::evidence, stored,
+            delegate = new FixedSlotTask(SyntheticFixedSlotRuntime.withSdk(slot, LiveReaderFixture::evidence, stored,
                     Clock.systemUTC(), new SdkFixedSlotReader(client, TOPIC, WITNESS)));
             delegate.start(config);
         }
@@ -151,7 +151,7 @@ public final class LiveReaderFixture extends SourceConnector {
             if (delegate != null) delegate.stop();
             if (stored != null) stored.reader.close();
         }
-        @Override public String version() { return "0.1.0-SNAPSHOT"; }
+        @Override public String version() { return new DdbSourceConnector().version(); }
 
         /** Rebuilds the exact read cut from Kafka on every poll; keeps nothing the task itself emitted. */
         private final class StoredEvidence implements SyntheticFixedSlotRuntime.ExactEvidence {

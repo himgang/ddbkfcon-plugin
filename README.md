@@ -2,11 +2,13 @@
 
 A Kafka Connect source connector that copies changes from Amazon DynamoDB Streams into Kafka. It keeps all of its progress in Kafka, so it needs no DynamoDB lease table.
 
-> **Not usable yet.** The public connector deliberately refuses to start, and nothing has been released. The [release plan](docs/release-plan.md) lists what is missing.
+> **For testing only.** Do not use it for data that matters. At-least-once delivery and several open shards at once have not been tested on real DynamoDB, and nobody but the author has reviewed the code. The [release plan](docs/release-plan.md) lists what is missing.
+
+**[User guide](docs/user-guide.md):** install, configure, set up alerts and recover.
 
 ## What it is designed to do
 
-- **Deliver each change once,** using Kafka Connect's exactly-once support for source connectors. Consumers must read with `isolation.level=read_committed`.
+- **Deliver every change,** at least once or exactly once. You choose with Kafka Connect's own `exactly.once.support` setting. Exactly once needs a Connect cluster that supports it, and consumers that read with `isolation.level=read_committed`.
 - **Keep the order of changes to each item.** A child shard is read only after its parent is finished.
 - **Stop rather than skip.** DynamoDB deletes stream records after 24 hours. If changes may have gone unread for 23 hours, or saved progress is missing or damaged, the connector halts and says why.
 
@@ -18,12 +20,12 @@ It does not take a snapshot of existing items, recover expired changes, or write
 |---|---|
 | Output | One JSON event for each change |
 | Offsets | Kafka Connect's own record of progress |
-| Witness | A second record of progress, committed in the same transaction as the events |
+| Witness | With exactly-once delivery, a second record of progress, committed in the same transaction as the events |
 | Ledger | Every known shard, the task slot that reads it, and whether it is planned, started or finished |
 
-An operator creates the ledger once with an `init` command. After that, the connector finds new shards itself and gives each to a fixed task slot. After a restart or crash, a task continues only if the offset, witness and ledger agree. Kafka's transaction fencing stops an old worker that wakes up late from writing.
+The configuration is all it needs. At its first start the connector creates the witness and ledger topics. It finds new shards itself and gives each to a fixed task slot. After a restart or crash, a task continues only if its saved progress is complete and consistent. With exactly-once delivery, Kafka's transaction fencing also stops an old worker that wakes up late from writing.
 
-The [shard ledger](docs/shard-ledger.md) explains the design and its recovery rules.
+[Starting the connector](docs/startup-design.md) and the [shard ledger](docs/shard-ledger.md) explain the design and its recovery rules.
 
 ## Events
 
@@ -45,7 +47,7 @@ Each event's key holds the stream's ARN and the item's key, so all changes to on
 
 A separate test plugin, built from the same code, ran for three days against one small DynamoDB table in December 2026. All 142,266 changes it was meant to deliver arrived once and in order, through killed and frozen workers, throttling and shard changes. After a day offline it refused to continue, as designed.
 
-That table only ever had one open shard at a time, and Kafka had a single broker. Several shards at once were tested only with simulated streams. The [results](docs/aws-test-results.md) list what was and was not shown.
+That table only ever had one open shard at a time, and delivery was exactly once. Since then the startup has changed and at-least-once delivery was added. Those, several shards at once, a Connect cluster shared with other connectors, and the loss of Kafka brokers were tested only with simulated streams. The [results](docs/aws-test-results.md) list what the AWS test did and did not show.
 
 ## Build
 
@@ -55,13 +57,14 @@ You need JDK 17 or later, Maven and Python 3. Kafka Connect 3.9.1 is the only ve
 mvn clean verify
 ```
 
-[Packing it for a Connect worker](docs/testing.md#the-installable-archive) gives one ZIP with its libraries and licences. The connector in it still refuses to start.
+[Packing it for a Connect worker](docs/testing.md#the-installable-archive) gives one ZIP with its libraries and licences.
 
 This needs no AWS account. [Testing](docs/testing.md) covers the tests that use a real Kafka broker and the DynamoDB emulators.
 
 ## Documentation
 
-- **Design:** [shard ledger](docs/shard-ledger.md), [design review](docs/design-review.md), [source positions](docs/source-position-codec.md), [event format](docs/debezium-style-format.md)
+- **Use:** [user guide](docs/user-guide.md)
+- **Design:** [startup and delivery](docs/startup-design.md), [shard ledger](docs/shard-ledger.md), [design review](docs/design-review.md), [source positions](docs/source-position-codec.md), [event format](docs/debezium-style-format.md)
 - **Safety:** [retention](docs/retention-continuity.md), [configuration](docs/config-safety.md)
 - **AWS test:** [results](docs/aws-test-results.md), [setup and cost](docs/aws-test-setup.md), [running it](docs/aws-test-run.md), [test plugin](docs/supervised-aws-test.md)
 - **Background:** [early plans and experiments](docs/history), including why the connector does not use the Kinesis Client Library

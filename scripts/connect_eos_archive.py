@@ -1,18 +1,34 @@
-"""Install the ZIP as a user would, and check that a worker finds the public connector, which still refuses to start."""
+"""Install the ZIP as a user would, and run the public connector with the user guide's own configuration against a local
+stand-in for DynamoDB, through a worker crash."""
+import json
 import os
 from pathlib import Path
+import re
+import signal
 import subprocess
 import time
 from urllib.error import URLError
 from zipfile import ZipFile
 
 from build_archive import build
+from build_supervised_plugin import build as build_tools
 from connect_eos_env import worker_environment
 from connect_eos_ledger_rollover import NAME, TOPIC, deploy_configured
-from connect_eos_live_reader import STREAM
 from connect_eos_rest import ConnectRest
+from connect_eos_supervised import STREAM
+from fake_dynamodb import Table, serve
 
 CONNECTOR = 'io.github.himgang.ddbkfcon.connector.DdbSourceConnector'
+
+
+def guide_config(root, bootstrap):
+    """The user guide's example, with only the values replaced that a user must replace."""
+    guide = (Path(root) / 'docs/user-guide.md').read_text()
+    example = json.loads(re.search(r'```json\n(.*?)```', guide, re.S)[1])['config']
+    mine = {'stream.arn': STREAM, 'topic': TOPIC, 'internal.kafka.bootstrap.servers': bootstrap}
+    if not mine.keys() <= example.keys():
+        raise AssertionError(f'The guide no longer sets {mine.keys() - example.keys()}')
+    return example | mine
 
 
 def exercise(root, kafka, work, broker, cluster, spawn, run, exited, broker_process):
@@ -25,15 +41,24 @@ def exercise(root, kafka, work, broker, cluster, spawn, run, exited, broker_proc
         content.extractall(plugins)
     installed, = plugins.iterdir()
     version = installed.name.removeprefix('ddbkfcon-')
+    # The test writer and checker, where the worker cannot see them.
+    build_tools(root, kafka, work / 'tools', run=run)
+    tools = ['java', '-cp', f'{kafka}/libs/*:{work}/tools/*']
     # Connect's default only warns about a connector that is not registered properly; service_load ignores it.
     deployed = deploy_configured(kafka, work, bootstrap, plugins, run, exactly_once=False)
     request = ConnectRest(deployed.port).request
-    with (work / 'worker.log').open('w') as log:
-        worker = spawn([kafka + '/bin/connect-distributed.sh', str(deployed.properties)], stdout=log,
-                       stderr=subprocess.STDOUT, env=worker_environment(os.environ))
+    config = guide_config(root, bootstrap)
+    (work / 'connector.properties').write_text(''.join(f'{key}={value}\n' for key, value in {'name': NAME, **config}.items()))
+    env = {**worker_environment(os.environ), 'AWS_ACCESS_KEY_ID': 'fake', 'AWS_SECRET_ACCESS_KEY': 'fake',
+           'AWS_ENDPOINT_URL': serve(Table(STREAM))}
+
+    def start_worker():
+        with (work / 'worker.log').open('a') as log:
+            return spawn([kafka + '/bin/connect-distributed.sh', str(deployed.properties)], stdout=log,
+                         stderr=subprocess.STDOUT, env=env)
 
     def wait(check, label):
-        deadline, last = time.monotonic() + 90, None
+        deadline, last = time.monotonic() + 120, None
         while time.monotonic() < deadline:
             if exited(broker_process) or exited(worker):
                 break
@@ -46,22 +71,43 @@ def exercise(root, kafka, work, broker, cluster, spawn, run, exited, broker_proc
         print('\n'.join((work / 'worker.log').read_text().splitlines()[-40:]), flush=True)
         raise AssertionError(f'No {label}: {last!r}')
 
+    def running():
+        status = request(f'/connectors/{NAME}/status')
+        rows = [status['connector'], *status['tasks']]
+        if failed := [row for row in rows if row['state'] == 'FAILED']:
+            raise AssertionError(f'Failed: {failed!r}')
+        return len(rows) == 3 and all(row['state'] == 'RUNNING' for row in rows)
+
+    worker = start_worker()
     wait(lambda: request('/', timeout=2), 'worker')
     found = [plugin for plugin in request('/connector-plugins') if 'himgang' in plugin['class']]
     if found != [{'class': CONNECTOR, 'type': 'source', 'version': version}]:
         raise AssertionError(f'Expected only the public connector, version {version}: {found}')
-    config = {'connector.class': CONNECTOR, 'tasks.max': '1', 'stream.arn': STREAM, 'topic': TOPIC,
-              'witness.topic': 'archive-witness', 'ledger.topic': 'archive-ledger', 'ledger.id': 'archive',
-              'worker.fingerprint': '0' * 64}
     request('/connectors', 'POST', {'name': NAME, 'config': config}, timeout=60)
+    wait(running, 'running connector')
 
-    def refused():
-        status = request(f'/connectors/{NAME}/status')
-        if status['tasks'] or status['connector']['state'] == 'RUNNING':
-            raise AssertionError(f'The public connector started: {status}')
-        return status['connector']['state'] == 'FAILED' and status['connector']['trace']
+    journal = work / 'journal'
+    with (work / 'writer.log').open('w') as log:
+        writer = subprocess.Popen([*tools, 'io.github.himgang.ddbkfcon.connector.TestWriter', STREAM, str(journal), '6', '15', '30'],
+                                  env=env, stdout=log, stderr=subprocess.STDOUT)
 
-    if 'cannot run safely' not in (trace := wait(refused, 'refusal')):
-        raise AssertionError('Failed for another reason: ' + trace)
-    print(f'PASS: installed {archive.name} ({archive.stat().st_size >> 20} MiB, {len(list(installed.glob("*.jar")))} JARs); '
-          'the worker lists the connector, and it refuses to start', flush=True)
+    def output(seen):
+        done = subprocess.run([*tools, 'io.github.himgang.ddbkfcon.connector.OutputCheck', str(work / 'connector.properties'),
+                               str(journal)], env=env, capture_output=True, text=True, timeout=90)
+        if 'FAILED: ' in done.stdout:
+            raise AssertionError(done.stdout)
+        return re.search(seen, done.stdout) and done.stdout
+
+    wait(lambda: journal.exists() and len(journal.read_text().splitlines()) > 100, 'changes')
+    wait(lambda: output(r' [1-9]\d* changes, in order'), 'first events')
+    os.killpg(worker.pid, signal.SIGKILL)
+    while not exited(worker):
+        time.sleep(.1)
+    worker = start_worker()
+    if writer.wait(timeout=90):
+        raise AssertionError((work / 'writer.log').read_text())
+    result = wait(lambda: output(r'(?m)^COMPLETE: '), 'every change in Kafka')
+    wait(running, 'healthy connector')
+    print(next(line for line in result.splitlines() if line.startswith('COMPLETE')), flush=True)
+    print(f'PASS: installed {archive.name} ({archive.stat().st_size >> 20} MiB, {len(list(installed.glob("*.jar")))} JARs); the '
+          "public connector ran with the user guide's configuration and lost nothing in a worker crash", flush=True)

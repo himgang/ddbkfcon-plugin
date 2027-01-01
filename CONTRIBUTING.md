@@ -1,6 +1,6 @@
 # Contributing
 
-This project is not usable yet; the [release plan](docs/release-plan.md) lists what is missing. Please discuss substantial changes in an issue or pull request before investing in implementation. Keep changes focused, include tests for behavior changes, and describe how they were exercised. Do not claim compatibility or delivery guarantees without evidence.
+This project is for testing only so far; the [release plan](docs/release-plan.md) lists what is missing. Please discuss substantial changes in an issue or pull request before investing in implementation. Keep changes focused, include tests for behavior changes, and describe how they were exercised. Do not claim compatibility or delivery guarantees without evidence.
 
 ## Developer Certificate of Origin
 

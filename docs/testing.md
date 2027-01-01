@@ -21,9 +21,9 @@ mvn -pl ddbkfcon-connector dependency:build-classpath -DincludeScope=runtime -Dm
 python3 scripts/build_archive.py <output directory>
 ```
 
-This writes `ddbkfcon-<version>.zip`: one folder with the connector, the libraries it needs, `LICENSE`, `NOTICE` and the licence of each library. Unpack it into a directory on the worker's `plugin.path`. A library without a licence entry fails the build. **The connector still refuses to start.**
+This writes `ddbkfcon-<version>.zip`: one folder with the connector, the libraries it needs, `LICENSE`, `NOTICE` and the licence of each library. Unpack it into a directory on the worker's `plugin.path`. A library without a licence entry fails the build.
 
-The `CONNECT_ARCHIVE_ONLY` live mode installs the ZIP in a real worker that uses `plugin.discovery=service_load`, and checks that Connect lists the connector and that it refuses.
+The `CONNECT_ARCHIVE_ONLY` live mode installs the ZIP in a real worker that uses `plugin.discovery=service_load`, and runs the public connector with the [user guide](user-guide.md)'s own example configuration against a local stand-in for DynamoDB, through a worker crash.
 
 ## Live Kafka tests
 
@@ -88,7 +88,7 @@ port configuration.
 Future plugins can be placed in separate subdirectories of
 `integration/plugins` and the Connect service restarted. The mount is read-only;
 install the plugin and its dependencies there, never credentials. The
-public connector refuses to start. In-container endpoints
+public connector has not been run in this stack. In-container endpoints
 are `kafka:9092`, `http://dynamodb:8000`, and `http://connect:8083`.
 Kafka is not exposed on the host. Connect and DynamoDB ports bind only to
 localhost; avoid running untrusted workloads on the same machine/network.

@@ -1,6 +1,6 @@
 # Shard ledger design
 
-**Status: approved design, partly implemented.** `ShardLedger` and `ShardLedgerCodec` hold the record format, transitions and recovery rules, and `ShardLedgerStore` reads and writes the topic. `LedgerInit` is the operator command and `LedgerDeployment` the startup check. `LedgerCoordinator` runs in the connector and `LedgerSlot` in each task, but only a test plugin builds them; public startup stays fail-closed.
+**Status: built.** `ShardLedger` and `ShardLedgerCodec` hold the record format, transitions and recovery rules, and `ShardLedgerStore` reads and writes the topic. `LedgerDeployment` is the startup check. `LedgerInit`, the operator command described below, is no longer used: the connector [starts from its configuration](startup-design.md). `LedgerCoordinator` runs in the connector and `LedgerSlot` in each task.
 
 ## Decision
 

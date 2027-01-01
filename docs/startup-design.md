@@ -1,6 +1,6 @@
 # Starting the public connector
 
-**Status: approved by the owner on 1 January 2027. Build steps 1 and 2 are done and only test plugins can run them. The public connector still refuses to start.**
+**Status: approved by the owner on 1 January 2027. Built. The public connector starts this way.**
 
 ## Decision
 
@@ -112,7 +112,7 @@ Transforms and `errors.tolerance=all` stay refused, because they could drop or c
 
 ## Rules this changes
 
-`AGENTS.md` says never to enable startup through a REST setting, and never to derive a first start from missing offsets. This design does the first, and does the second only when the ledger and witnesses are missing too. The owner's approval of this document replaces those two rules at the final step below. Until then they stay in force.
+`AGENTS.md` said never to enable startup through a REST setting, and never to derive a first start from missing offsets. This design does the first, and does the second only when the ledger and witnesses are missing too. The owner's approval of this document replaced those two rules at the final step below.
 
 ## How it would be built
 
@@ -120,5 +120,5 @@ Transforms and `errors.tolerance=all` stay refused, because they could drop or c
 2. **Done:** at-least-once recovery (`AtLeastOnceSlot`), with its own [crash, frozen worker and shard change tests](../tests/connect-eos/live-reader.md#at-least-once). They show that nothing is skipped; repeats are allowed.
 3. **Done:** Java 17, and one [installable archive](testing.md#the-installable-archive).
 4. **Done:** [live tests on a shared Connect cluster](../tests/connect-eos/live-reader.md#on-a-shared-cluster) with other connectors running, in both guarantees. `LATEST` with a crash, lost internal topics, and `required` on a cluster that does not support it are tested without other connectors, in steps 1 and 2.
-5. **Done:** the [supervised plugin](supervised-aws-test.md) starts through the same code, so later AWS tests run what will be released. It keeps its table name guard and approval file. The AWS test tools support both guarantees. The earlier startup (`LedgerInit`, `RunningWorker`, the sealed profile) now runs only in older tests and can be removed with step 6.
-6. **Remove the refusal in a separate, final pull request,** after the three-broker test. The owner decided on 1 January 2027 that a **pre-release for testing** may come before the second AWS test and the independent review. Both are still required before the first full release.
+5. **Done:** the [supervised plugin](supervised-aws-test.md) starts through the same code, so later AWS tests run what will be released. It keeps its table name guard and approval file. The AWS test tools support both guarantees. The earlier startup (`LedgerInit`, `RunningWorker`, the sealed profile) now runs only in older tests and can be removed.
+6. **Done:** the refusal was removed in a separate, final pull request, after the three-broker test. The [installed ZIP](testing.md#the-installable-archive) runs with the configuration in the [user guide](user-guide.md). The owner decided on 1 January 2027 that a **pre-release for testing** may come before the second AWS test and the independent review. Both are still required before the first full release.

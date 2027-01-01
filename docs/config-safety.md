@@ -1,6 +1,6 @@
 # Dynamic configuration safety gate
 
-**Status: proven gap, partly mitigated.** Startup now checks the running worker's settings file, JAR files and connector settings against pinned values ([shard ledger](shard-ledger.md), `RunningWorker`). The administrative controls below are still a proposal. Connector validation and `start()` checks alone cannot enforce a stable handling policy on Kafka Connect 3.9.1. No administrative control below establishes an intrinsic connector guarantee or makes the [checkpoint protocol](history/checkpoint-protocol.md) safe by itself.
+**Status: proven gap, partly mitigated.** The connector refuses unsafe settings that it can see, such as `transforms`. It cannot see a value that a config provider changes later. It no longer pins the worker's files, as the [startup design](startup-design.md) explains. The administrative controls below are still a proposal. Connector validation and `start()` checks alone cannot enforce a stable handling policy on Kafka Connect 3.9.1. No administrative control below establishes an intrinsic connector guarantee or makes the [checkpoint protocol](history/checkpoint-protocol.md) safe by itself.
 
 ## Bounded worker observation
 

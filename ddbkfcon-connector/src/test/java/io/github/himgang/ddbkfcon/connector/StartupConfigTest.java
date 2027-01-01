@@ -16,7 +16,6 @@ package io.github.himgang.ddbkfcon.connector;
 import io.github.himgang.ddbkfcon.coordination.LedgerDeployment.Settings;
 import io.github.himgang.ddbkfcon.coordination.ShardLedger.Delivery;
 import io.github.himgang.ddbkfcon.coordination.ShardLedger.InitialPosition;
-import java.lang.reflect.Modifier;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -110,15 +109,6 @@ public class StartupConfigTest {
         var missing = new HashMap<>(MINIMAL);
         missing.remove("stream.arn");
         assertEquals(errors(new Plugin(), missing).get("stream.arn").size(), 1);
-    }
-
-    /** Connect runs any concrete connector class it finds in the JAR, so this one must never be concrete. */
-    @Test
-    public void theStartupClassesCannotBeRunFromThePublishedArtifact() {
-        assertTrue(Modifier.isAbstract(ConfiguredSource.class.getModifiers()));
-        assertTrue(Modifier.isAbstract(ConfiguredSource.ConfiguredTask.class.getModifiers()));
-        var failure = expectThrows(ConnectException.class, () -> new DdbSourceConnector().start(MINIMAL));
-        assertTrue(failure.getMessage().contains("cannot run safely"), failure.getMessage());
     }
 
     @Test

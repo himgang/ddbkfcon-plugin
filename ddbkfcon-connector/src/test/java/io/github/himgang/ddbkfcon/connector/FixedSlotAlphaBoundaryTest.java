@@ -39,8 +39,8 @@ public class FixedSlotAlphaBoundaryTest {
             MANIFEST, FRESH, SHARDS);
     private static final Evidence PUBLISHED = new Evidence(SEAL, WORKER_LAUNCH, new VerifiedFresh(SEAL),
             MANIFEST, new PublishedHead(MANIFEST), SHARDS);
-    private final DdbSourceConnector connector = new DdbSourceConnector();
-    private final DdbSourceTask task = new DdbSourceTask();
+    private final FixedSlotConnector connector = new FixedSlotConnector();
+    private final FixedSlotTask task = new FixedSlotTask();
 
     @Test
     public void missingAuthorityFailsClosed() {

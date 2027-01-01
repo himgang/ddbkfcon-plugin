@@ -12,7 +12,7 @@ from urllib.error import URLError
 from uuid import UUID
 from zipfile import ZipFile
 
-from connect_eos_dependencies import fixture_jars
+from connect_eos_dependencies import connector_jar, fixture_jars
 from connect_eos_env import worker_environment
 from connect_eos_rest import ConnectRest
 from free_port import free_port
@@ -41,7 +41,7 @@ def command(run, *args, **kwargs):
 def stage(root, kafka, work, run):
     """Offline build/check; only one fixture JAR is added to a private plugin location."""
     project_dir = Path(root) / 'ddbkfcon-connector' / 'target'
-    project = project_dir / 'ddbkfcon-connector-0.1.0-SNAPSHOT.jar'
+    project = connector_jar(project_dir)
     with ZipFile(project) as production:
         if any('RealFixedSlotFixture' in entry for entry in production.namelist()):
             raise AssertionError('Fixture leaked into the production artifact')
