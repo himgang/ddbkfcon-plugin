@@ -60,15 +60,22 @@ final class LedgerCoordinator implements AutoCloseable {
         void commit(Collection<Entry> changes);
     }
 
+    /** The ledger entries that saved progress has moved on. Throws a retriable error if it cannot be read now, and
+     * any other if it was lost. */
+    @FunctionalInterface
+    interface Progress {
+        List<Entry> changes(Map<Shard, Entry> ledger);
+    }
+
     private final Ledger ledger;
-    private final Supplier<Map<Shard, Mark>> witnesses;
+    private final Progress progress;
     private final Supplier<StreamDiscoveryAccumulator.Result> listing;
     private final Runnable shardsAdded;
     private final Runnable release;
     private final Clock clock;
     private final Map<String, Instant> seenOpen = new HashMap<>();
     private StreamDiscoveryAccumulator.Result previous;
-    private Instant witnessesFailedSince;
+    private Instant progressFailedSince;
     private Instant listingFailedSince;
     private volatile boolean closing;
     private volatile Map<Shard, Entry> published;
@@ -85,6 +92,13 @@ final class LedgerCoordinator implements AutoCloseable {
                                   Supplier<ShardLedgerStore> takeover, DynamoDbStreamsClient streams,
                                   ConnectorContext context) {
         var tail = WitnessTail.open(clientSettings, settings.witnessTopic());
+        return open(takeover, witnessed(() -> tail.latest(TIMEOUT)), tail::close, settings.streamIncarnation(), streams,
+                context);
+    }
+
+    /** {@code release} runs once, when the coordinator stops or cannot start. */
+    static LedgerCoordinator open(Supplier<ShardLedgerStore> takeover, Progress progress, Runnable release, String stream,
+                                  DynamoDbStreamsClient streams, ConnectorContext context) {
         ShardLedgerStore store = null;
         try {
             store = takeover.get();
@@ -93,15 +107,15 @@ final class LedgerCoordinator implements AutoCloseable {
                 @Override public Init init() { return opened.init(); }
                 @Override public Map<Shard, Entry> entries() { return opened.entries(); }
                 @Override public void commit(Collection<Entry> changes) { opened.commit(changes); }
-            }, () -> tail.latest(TIMEOUT), () -> ShardDiscovery.list(streams, settings.streamIncarnation()),
+            }, progress, () -> ShardDiscovery.list(streams, stream),
                     context::requestTaskReconfiguration, () -> {
-                        tail.close();
+                        release.run();
                         opened.close();
                     }, Clock.systemUTC());
             coordinator.recordProgress();
             return coordinator;
         } catch (RuntimeException failure) {
-            tail.close();
+            release.run();
             if (store != null) store.close();
             throw failure;
         }
@@ -110,8 +124,13 @@ final class LedgerCoordinator implements AutoCloseable {
     LedgerCoordinator(Ledger ledger, Supplier<Map<Shard, Mark>> witnesses,
                       Supplier<StreamDiscoveryAccumulator.Result> listing, Runnable shardsAdded, Runnable release,
                       Clock clock) {
+        this(ledger, witnessed(witnesses), listing, shardsAdded, release, clock);
+    }
+
+    LedgerCoordinator(Ledger ledger, Progress progress, Supplier<StreamDiscoveryAccumulator.Result> listing,
+                      Runnable shardsAdded, Runnable release, Clock clock) {
         this.ledger = ledger;
-        this.witnesses = witnesses;
+        this.progress = progress;
         this.listing = listing;
         this.shardsAdded = shardsAdded;
         this.release = release;
@@ -149,25 +168,33 @@ final class LedgerCoordinator implements AutoCloseable {
     }
 
     private void recordProgress() {
-        final Map<Shard, Mark> seen;
+        final List<Entry> changes;
         try {
-            seen = witnesses.get();
-            witnessesFailedSince = null;
+            changes = progress.changes(ledger.entries());
+            progressFailedSince = null;
         } catch (RetriableException unavailable) {
-            witnessesFailedSince = retry(witnessesFailedSince, unavailable);
+            progressFailedSince = retry(progressFailedSince, unavailable);
             return;
         }
-        var changes = new ArrayList<Entry>();
-        ledger.entries().forEach((shard, entry) -> {
-            var mark = seen.get(shard);
-            if (entry.mark() != null && (mark == null || mark.offset() < entry.mark().offset())) {
-                throw new ConnectException("Committed witnesses were lost or rewound for " + shard.shardId());
-            }
-            if (mark == null) return;
-            var next = ShardLedger.advance(entry, mark);
-            if (!next.equals(entry)) changes.add(next);
-        });
         commit(changes);
+    }
+
+    /** Exactly-once progress. Witnesses only move forward, so the ledger follows each one. */
+    private static Progress witnessed(Supplier<Map<Shard, Mark>> witnesses) {
+        return ledger -> {
+            var seen = witnesses.get();
+            var changes = new ArrayList<Entry>();
+            ledger.forEach((shard, entry) -> {
+                var mark = seen.get(shard);
+                if (entry.mark() != null && (mark == null || mark.offset() < entry.mark().offset())) {
+                    throw new ConnectException("Committed witnesses were lost or rewound for " + shard.shardId());
+                }
+                if (mark == null) return;
+                var next = ShardLedger.advance(entry, mark);
+                if (!next.equals(entry)) changes.add(next);
+            });
+            return changes;
+        };
     }
 
     private void discover() {

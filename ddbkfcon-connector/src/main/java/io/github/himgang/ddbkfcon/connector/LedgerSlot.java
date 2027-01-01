@@ -40,7 +40,6 @@ import java.time.Duration;
 import java.util.Arrays;
 import java.util.EnumSet;
 import java.util.HashMap;
-import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -49,7 +48,6 @@ import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 import org.apache.kafka.connect.errors.ConnectException;
 import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 
 /** A task's side of the shard ledger: checks its assignment against the ledger once, then decides every
  * shard's starting point from the ledger and the stored state on each poll.
@@ -60,7 +58,6 @@ final class LedgerSlot implements SyntheticFixedSlotRuntime.ExactEvidence {
     private static final Duration TIMEOUT = Duration.ofSeconds(30);
     /** The first observation reads the whole witness topic; later ones only what is new. */
     static final Duration FIRST_TIMEOUT = Duration.ofMinutes(5);
-    private static final Logger LOG = LoggerFactory.getLogger(LedgerSlot.class);
     /** DynamoDB may trim a record at 24 hours. The last hour covers clock differences, rounded creation times,
      * a listing that reports a closed shard as open, and the time a read takes. */
     static final Duration STOP = Duration.ofHours(23);
@@ -82,7 +79,7 @@ final class LedgerSlot implements SyntheticFixedSlotRuntime.ExactEvidence {
     private final Stored stored;
     private final Clock clock;
     private boolean caughtUp;
-    private final Set<Shard> warned = new HashSet<>();
+    private final UnreadAge unread = new UnreadAge();
 
     LedgerSlot(Manifest manifest, Map<Shard, Entry> entries, Stored stored, Clock clock) {
         this.manifest = manifest;
@@ -123,17 +120,22 @@ final class LedgerSlot implements SyntheticFixedSlotRuntime.ExactEvidence {
                 Collectors.toMap(Map.Entry::getKey, e -> shard(e.getKey(), e.getValue(), observed.get(e.getKey())))));
     }
 
+    /** Where a shard with no saved progress begins. */
+    static StartPosition start(Entry entry) {
+        return switch (entry.start()) {
+            case ExactSequence exact -> new Baseline(exact.sequence());
+            case ShardLedger.CreatedSince since -> new StartingPositionVerifier.CreatedSince(since.time());
+            case ShardLedger.TrimHorizon ignored -> Horizon.INSTANCE;
+        };
+    }
+
     private SyntheticFixedSlotRuntime.ExactShard shard(Shard shard, Entry entry, Observation observed) {
         var outcome = ShardLedger.decide(entry.shard(), entry, observed.reads(), observed.position());
         if (outcome.action() == Action.HALT) {
             throw new ConnectException("Cannot continue shard " + shard.shardId() + ": " + outcome.reason());
         }
         StartPosition position = outcome.anchor() instanceof Head head ? new Recovery(head.latest().checkpoint())
-                : switch (entry.start()) {
-                    case ExactSequence exact -> new Baseline(exact.sequence());
-                    case ShardLedger.CreatedSince since -> new StartingPositionVerifier.CreatedSince(since.time());
-                    case ShardLedger.TrimHorizon ignored -> Horizon.INSTANCE;
-                };
+                : start(entry);
         var cut = new Cut(shard, UUID.randomUUID().toString(), position);
         // Fencing comes from Connect's per-task transactional ID, visibility from the stored-state reader, and
         // lineage from the ledger, which plans a shard only after its parent finished. The age check below
@@ -153,21 +155,7 @@ final class LedgerSlot implements SyntheticFixedSlotRuntime.ExactEvidence {
             var since = entry.nothingUnreadBefore();
             var witnessed = CheckpointRecoveryAdapter.unreadSince(observed.witness(), entry.shard());
             if (witnessed != null && witnessed.isAfter(since)) since = witnessed;
-            if (since.isAfter(now.plus(MAX_CLOCK_LAG))) {
-                throw new ConnectException("This worker's clock is behind the stream's: shard " + shard.shardId()
-                        + " has changes from " + since + " and the clock says " + now);
-            }
-            if (since.isBefore(now)) age = Duration.between(since, now);
-            if (age.compareTo(STOP) >= 0) {
-                throw new ConnectException("Shard " + shard.shardId() + " may have unread changes from " + since
-                        + ". DynamoDB can delete them after 24 hours, so continuing could skip changes");
-            }
-            if (age.compareTo(WARN) < 0) {
-                warned.remove(shard);
-            } else if (warned.add(shard)) {
-                LOG.warn("Shard {} may have unread changes from {}; reading stops when they are {} hours old",
-                        shard.shardId(), since, STOP.toHours());
-            }
+            age = unread.check(shard, since, now);
         }
         return new RetentionAdmissionGate.VerifiedEvidence(shard.streamIncarnation(), now, now.plus(VALID), age,
                 ENVELOPE, EnumSet.allOf(RetentionAdmissionGate.VerifiedCheck.class));

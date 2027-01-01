@@ -61,7 +61,10 @@ import software.amazon.awssdk.services.dynamodb.streams.DynamoDbStreamsClient;
  * <p>Each poll returns at most one shard's checkpoint batch: its data, then the witness, all carrying the
  * same checkpoint offset. The shard is not read again by this instance until the admitted position is
  * exactly the emitted checkpoint. Use one instance per task incarnation; a replacement replays from the
- * last durable head. */
+ * last durable head.
+ *
+ * <p>With {@code ownOffsets}, for at-least-once delivery, each record carries its own offset instead, and the
+ * caller moves the position on itself as soon as a batch is returned. */
 final class SdkFixedSlotReader {
     static final Limits DEFAULT_LIMITS = new Limits(1001, LedgerDeployment.MAX_MESSAGE_BYTES, TimeUnit.SECONDS.toNanos(30));
     /** As long as the coordinator, so that one outage does not stop the tasks and leave the connector running. */
@@ -111,16 +114,27 @@ final class SdkFixedSlotReader {
     private final String witnessTopic;
     private final Limits limits;
     private final Timer timer;
+    private final boolean ownOffsets;
     private final ConnectSourceRecordFactory factory = new ConnectSourceRecordFactory();
     private final Map<Shard, ShardState> states = new HashMap<>();
     private int nextCut;
     private ConnectException unsafeHistory;
 
     SdkFixedSlotReader(DynamoDbStreamsClient client, String topic, String witnessTopic) {
-        this(client, topic, witnessTopic, DEFAULT_LIMITS, SYSTEM);
+        this(client, topic, witnessTopic, false);
+    }
+
+    SdkFixedSlotReader(DynamoDbStreamsClient client, String topic, String witnessTopic, boolean ownOffsets) {
+        this(client, topic, witnessTopic, DEFAULT_LIMITS, SYSTEM, ownOffsets);
     }
 
     SdkFixedSlotReader(DynamoDbStreamsClient client, String topic, String witnessTopic, Limits limits, Timer timer) {
+        this(client, topic, witnessTopic, limits, timer, false);
+    }
+
+    SdkFixedSlotReader(DynamoDbStreamsClient client, String topic, String witnessTopic, Limits limits, Timer timer,
+                       boolean ownOffsets) {
+        this.ownOffsets = ownOffsets;
         this.client = Objects.requireNonNull(client);
         this.topic = Objects.requireNonNull(topic);
         this.witnessTopic = Objects.requireNonNull(witnessTopic);
@@ -237,6 +251,7 @@ final class SdkFixedSlotReader {
         long started = System.nanoTime();
         var shard = new CheckpointWireCodec.Shard(cut.shard().streamIncarnation(), cut.shard().shardId());
         var outputs = new ArrayList<Output>(page.records().size());
+        var outputsUnreadSince = new ArrayList<Instant>(page.records().size());
         long remaining = limits.maxPayloadBytes() - WITNESS_RESERVE_BYTES;
         for (var record : page.records()) {
             var event = factory.create(topic, request.streamArn(), request.shardId(), record);
@@ -248,6 +263,7 @@ final class SdkFixedSlotReader {
             // Later changes in the shard were written after this one.
             var created = record.dynamodb().approximateCreationDateTime();
             if (created != null && created.isAfter(unreadSince)) unreadSince = created;
+            outputsUnreadSince.add(unreadSince);
             outputs.add(new Output(shard, new CheckpointWireCodec.Sequence(record.dynamodb().sequenceNumber()), key, value));
         }
         // A null next iterator is the documented end of a closed shard, but only once its whole page is included.
@@ -266,6 +282,10 @@ final class SdkFixedSlotReader {
                 exhausted, outputs, unreadSince, limits, started);
         state.emitted = new Checkpoint(CheckpointWireCodec.VERSION, cut.shard(), position, batchId, generation, kind);
         state.emittedAt = timer.nanoTime();
+        if (ownOffsets) {
+            return CheckpointBatchBuilder.withOwnOffsets(records, outputs, outputsUnreadSince,
+                    CheckpointRecoveryAdapter.toWire(state.emitted), unreadSince);
+        }
         return records;
     }
 

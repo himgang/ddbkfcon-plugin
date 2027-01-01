@@ -140,8 +140,9 @@ topic.creation.enable=false
                            approval=approval)
 
 
-def deploy_configured(kafka, work, bootstrap, plugins, run):
-    """A worker as an existing Connect cluster might run it: its own converters and message size, and no prepared topics."""
+def deploy_configured(kafka, work, bootstrap, plugins, run, *, exactly_once=True):
+    """A worker as an existing Connect cluster might run it: its own converters and message size, and no prepared topics.
+    Exactly-once support is off in Connect unless an administrator turns it on."""
     port, second_port = free_port(), free_port()
     properties = work / 'worker.properties'
     properties.write_text(f'''bootstrap.servers={bootstrap}
@@ -156,7 +157,7 @@ offset.storage.partitions=1
 status.storage.partitions=1
 key.converter=org.apache.kafka.connect.json.JsonConverter
 value.converter=org.apache.kafka.connect.json.JsonConverter
-exactly.once.source.support=enabled
+exactly.once.source.support={'enabled' if exactly_once else 'disabled'}
 listeners=http://127.0.0.1:{port}
 rest.advertised.host.name=127.0.0.1
 plugin.path={plugins}

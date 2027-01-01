@@ -4,6 +4,7 @@ import io.github.himgang.ddbkfcon.coordination.FixedSlotOwnershipValidator.*;
 import io.github.himgang.ddbkfcon.coordination.LedgerDeployment;
 import io.github.himgang.ddbkfcon.coordination.SealedAlphaProfileValidator;
 import io.github.himgang.ddbkfcon.coordination.SealedAlphaProfileValidator.*;
+import io.github.himgang.ddbkfcon.coordination.ShardLedger;
 import io.github.himgang.ddbkfcon.coordination.ShardLedger.Entry;
 import io.github.himgang.ddbkfcon.coordination.StoredCheckpointReader;
 import java.io.IOException;
@@ -43,9 +44,10 @@ public final class LedgerRolloverFixture extends SupervisedSource {
     private static final LedgerDeployment.Settings SETTINGS = new LedgerDeployment.Settings(
             NAME, STREAM, 2, NAME + "-output", NAME + "-offsets", NAME + "-witness", NAME + "-ledger");
     /** Started from its configuration alone, with no init command or approval file. */
-    private static final LedgerDeployment.Settings CONFIGURED = new LedgerDeployment.Settings(NAME, STREAM, 2,
-            NAME + "-output", null, NAME + "-ddbkfcon-witness", NAME + "-ddbkfcon-ledger",
-            Integer.toString(LedgerDeployment.MAX_MESSAGE_BYTES));
+    private static LedgerDeployment.Settings configured(ShardLedger.Delivery delivery) {
+        return new LedgerDeployment.Settings(NAME, STREAM, 2, NAME + "-output", null, NAME + "-ddbkfcon-witness",
+                NAME + "-ddbkfcon-ledger", Integer.toString(LedgerDeployment.MAX_MESSAGE_BYTES), delivery);
+    }
     private static final Duration TIMEOUT = Duration.ofSeconds(30);
     private static final Instant CREATED = System.getenv("DDBKFCON_LIVE_CREATED") == null ? null
             : Instant.ofEpochMilli(Long.parseLong(System.getenv("DDBKFCON_LIVE_CREATED")));
@@ -208,14 +210,16 @@ public final class LedgerRolloverFixture extends SupervisedSource {
     public static final class Tool {
         public static void main(String[] args) {
             Map<io.github.himgang.ddbkfcon.coordination.CheckpointWireCodec.Shard, Entry> entries;
-            if (args[1].equals("configured")) {
+            if (args[1].equals("at-least-once")) {
+                entries = LedgerDeployment.read(client(args[0]), configured(ShardLedger.Delivery.AT_LEAST_ONCE), TIMEOUT);
+            } else if (args[1].equals("configured")) {
                 if (args[2].equals("take")) {
-                    try (var store = LedgerDeployment.openOrInitialize(client(args[0]), CONFIGURED,
+                    try (var store = LedgerDeployment.openOrInitialize(client(args[0]), configured(ShardLedger.Delivery.EXACTLY_ONCE),
                             binding -> { throw new IllegalStateException("no ledger"); }, TIMEOUT)) {
                         entries = store.entries();
                     }
                 } else {
-                    entries = LedgerDeployment.read(client(args[0]), CONFIGURED, TIMEOUT);
+                    entries = LedgerDeployment.read(client(args[0]), configured(ShardLedger.Delivery.EXACTLY_ONCE), TIMEOUT);
                 }
             } else if (args[2].equals("take")) {
                 try (var store = LedgerDeployment.open(client(args[0]), SETTINGS, args[1], TIMEOUT)) {

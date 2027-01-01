@@ -14,6 +14,7 @@
 package io.github.himgang.ddbkfcon.connector;
 
 import io.github.himgang.ddbkfcon.coordination.LedgerDeployment;
+import io.github.himgang.ddbkfcon.coordination.ShardLedger.Delivery;
 import io.github.himgang.ddbkfcon.coordination.ShardLedger.InitialPosition;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
@@ -35,6 +36,9 @@ record StartupConfig(LedgerDeployment.Settings deployment, InitialPosition initi
     static final String CREATED_SIZE = "topic.creation.default.max.message.bytes";
     private static final String CREATED_REPLICATION = "topic.creation.default.replication.factor";
     private static final String REQUEST_SIZE = "producer.override.max.request.size";
+    private static final String ACKS = "producer.override.acks";
+    private static final String IN_FLIGHT = "producer.override.max.in.flight.requests.per.connection";
+    private static final String IDEMPOTENCE = "producer.override.enable.idempotence";
     private static final String BYTES = "org.apache.kafka.connect.converters.ByteArrayConverter";
     private static final String WITNESS = "-ddbkfcon-witness";
     private static final String LEDGER = "-ddbkfcon-ledger";
@@ -84,10 +88,10 @@ record StartupConfig(LedgerDeployment.Settings deployment, InitialPosition initi
             problems.put(INITIAL_POSITION, "must be TRIM_HORIZON or LATEST");
         }
         if (slots(config) < 1) problems.put("tasks.max", "must be a number of at least 1");
-        if (!"required".equals(lower(config, "exactly.once.support", "requested"))) {
-            problems.put("exactly.once.support", "must be required; at-least-once delivery is not available yet");
+        if (!List.of("required", "requested").contains(support(config))) {
+            problems.put("exactly.once.support", "must be requested, for at-least-once delivery, or required, for exactly-once");
         }
-        if (!"poll".equals(lower(config, "transaction.boundary", "poll"))) {
+        if (exactlyOnce(config) && !"poll".equals(lower(config, "transaction.boundary", "poll"))) {
             problems.put("transaction.boundary", "must be poll, so that each batch commits with its progress");
         }
         for (var converter : List.of("key.converter", "value.converter")) {
@@ -101,6 +105,11 @@ record StartupConfig(LedgerDeployment.Settings deployment, InitialPosition initi
         }
         if (!"none".equals(lower(config, "errors.tolerance", "none"))) {
             problems.put("errors.tolerance", "must be none, because skipping a failed record would lose it");
+        }
+        // Connect's own defaults are safe. Weaker ones could save progress for a change that Kafka then loses or reorders.
+        if (!List.of("all", "-1").contains(lower(config, ACKS, "all"))) problems.put(ACKS, "must be all");
+        if (!"1".equals(lower(config, IN_FLIGHT, "1")) && !"true".equals(lower(config, IDEMPOTENCE, "false"))) {
+            problems.put(IN_FLIGHT, "must be 1 unless " + IDEMPOTENCE + " is true, to keep changes in order");
         }
         size(problems, config, REQUEST_SIZE, true);
         size(problems, config, CREATED_SIZE, false);
@@ -128,7 +137,7 @@ record StartupConfig(LedgerDeployment.Settings deployment, InitialPosition initi
         var replication = config.get(CREATED_REPLICATION);
         return new StartupConfig(new LedgerDeployment.Settings(name, config.get(SourceConfig.STREAM_ARN_CONFIG), slots(config),
                 config.get(SourceConfig.TOPIC_CONFIG), null, name + WITNESS, name + LEDGER,
-                config.getOrDefault(CREATED_SIZE, "0")),
+                config.getOrDefault(CREATED_SIZE, "0"), exactlyOnce(config) ? Delivery.EXACTLY_ONCE : Delivery.AT_LEAST_ONCE),
                 InitialPosition.valueOf(config.getOrDefault(INITIAL_POSITION, "TRIM_HORIZON")), client,
                 replication == null || replication.equals("-1") ? null : Short.valueOf(replication));
     }
@@ -150,6 +159,12 @@ record StartupConfig(LedgerDeployment.Settings deployment, InitialPosition initi
             return 0;
         }
     }
+
+    private static String support(Map<String, String> config) {
+        return lower(config, "exactly.once.support", "requested");
+    }
+
+    private static boolean exactlyOnce(Map<String, String> config) { return support(config).equals("required"); }
 
     private static String lower(Map<String, String> config, String key, String otherwise) {
         return config.getOrDefault(key, otherwise).trim().toLowerCase(Locale.ROOT);

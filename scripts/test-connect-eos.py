@@ -204,6 +204,11 @@ auto.create.topics.enable=false
             from connect_eos_configured_start import exercise
             exercise(root, kafka, work, broker, cluster, spawn, run, exited, child)
             raise SystemExit(0)
+        for mode, exactly_once in (('CONNECT_AT_LEAST_ONCE_ONLY', False), ('CONNECT_AT_LEAST_ONCE_EOS_WORKER_ONLY', True)):
+            if os.environ.get(mode) == '1':
+                from connect_eos_at_least_once import exercise
+                exercise(root, kafka, work, broker, cluster, spawn, run, exited, child, exactly_once=exactly_once)
+                raise SystemExit(0)
         if rollover + frozen + configured > 1:
             raise SystemExit('Select one ledger case')
         if rollover or frozen or configured:

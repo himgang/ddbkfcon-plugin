@@ -17,6 +17,7 @@ import static io.github.himgang.ddbkfcon.coordination.CheckpointWireCodec.*;
 
 import io.github.himgang.ddbkfcon.coordination.ShardLedger.Binding;
 import io.github.himgang.ddbkfcon.coordination.ShardLedger.CreatedSince;
+import io.github.himgang.ddbkfcon.coordination.ShardLedger.Delivery;
 import io.github.himgang.ddbkfcon.coordination.ShardLedger.Entry;
 import io.github.himgang.ddbkfcon.coordination.ShardLedger.ExactSequence;
 import io.github.himgang.ddbkfcon.coordination.ShardLedger.Init;
@@ -42,7 +43,7 @@ public final class ShardLedgerCodec {
     }
 
     /** V1: type, version, ledger ID, cluster ID, connector, stream, slot count, then the offset, witness and
-     * ledger topic IDs, the output topic, the creation time and the initial position. Times are signed big-endian epoch milliseconds. */
+     * ledger topic IDs, the output topic, the delivery guarantee, the creation time and the initial position. Times are signed big-endian epoch milliseconds. */
     public static byte[] encodeInit(Init init) {
         return write(out -> {
             var binding = init.binding();
@@ -57,6 +58,7 @@ public final class ShardLedgerCodec {
             writeText(out, binding.witnessTopicId());
             writeText(out, binding.ledgerTopicId());
             writeText(out, binding.dataTopic());
+            out.writeByte(binding.delivery() == Delivery.EXACTLY_ONCE ? 2 : 1);
             out.writeLong(init.createdAt().toEpochMilli());
             out.writeByte(init.initialPosition() == InitialPosition.LATEST ? 2 : 1);
         });
@@ -67,7 +69,11 @@ public final class ShardLedgerCodec {
             require(in.get() == INIT, "not an init record");
             require(in.get() == VERSION, "unsupported init version");
             return new Init(readText(in), new Binding(readText(in), readText(in), readText(in), in.getInt(),
-                    readText(in), readText(in), readText(in), readText(in)), Instant.ofEpochMilli(in.getLong()),
+                    readText(in), readText(in), readText(in), readText(in), switch (in.get()) {
+                        case 1 -> Delivery.AT_LEAST_ONCE;
+                        case 2 -> Delivery.EXACTLY_ONCE;
+                        default -> throw new IllegalArgumentException("invalid delivery guarantee");
+                    }), Instant.ofEpochMilli(in.getLong()),
                     switch (in.get()) {
                         case 1 -> InitialPosition.TRIM_HORIZON;
                         case 2 -> InitialPosition.LATEST;
