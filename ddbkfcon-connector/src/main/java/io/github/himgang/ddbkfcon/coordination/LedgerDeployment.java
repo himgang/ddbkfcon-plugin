@@ -107,28 +107,32 @@ public final class LedgerDeployment {
 
     static Binding inspect(Map<String, ?> clientSettings, Settings settings, Duration timeout) {
         try (var admin = Admin.create(new HashMap<>(clientSettings))) {
-            var cluster = get(admin.describeCluster().clusterId(), timeout);
-            var described = new HashMap<String, TopicDescription>();
-            for (var requested : admin.describeTopics(settings.topics()).topicNameValues().entrySet()) {
-                try {
-                    described.put(requested.getKey(), get(requested.getValue(), timeout));
-                } catch (ConnectException failure) {
-                    // Connect creates the data topic with the first change, so it may not exist yet.
-                    if (settings.createdMessageBytes() == null || !requested.getKey().equals(settings.dataTopic())
-                            || !(failure.getCause() instanceof UnknownTopicOrPartitionException)) throw failure;
-                }
-            }
-            var configs = get(admin.describeConfigs(described.keySet().stream()
-                    .map(name -> new ConfigResource(ConfigResource.Type.TOPIC, name)).toList()).all(), timeout);
-            var topics = new HashMap<String, Topic>();
-            described.forEach((name, topic) -> {
-                var config = new HashMap<String, String>();
-                configs.get(new ConfigResource(ConfigResource.Type.TOPIC, name)).entries()
-                        .forEach(entry -> config.put(entry.name(), entry.value()));
-                topics.put(name, new Topic(topic.topicId().toString(), topic.partitions().size(), config));
-            });
-            return bind(settings, cluster, topics);
+            return InternalTopics.whileUnknown(InternalTopics.PROPAGATION, () -> inspect(admin, settings, timeout));
         }
+    }
+
+    private static Binding inspect(Admin admin, Settings settings, Duration timeout) {
+        var cluster = get(admin.describeCluster().clusterId(), timeout);
+        var described = new HashMap<String, TopicDescription>();
+        for (var requested : admin.describeTopics(settings.topics()).topicNameValues().entrySet()) {
+            try {
+                described.put(requested.getKey(), get(requested.getValue(), timeout));
+            } catch (ConnectException failure) {
+                // Connect creates the data topic with the first change, so it may not exist yet.
+                if (settings.createdMessageBytes() == null || !requested.getKey().equals(settings.dataTopic())
+                        || !(failure.getCause() instanceof UnknownTopicOrPartitionException)) throw failure;
+            }
+        }
+        var configs = get(admin.describeConfigs(described.keySet().stream()
+                .map(name -> new ConfigResource(ConfigResource.Type.TOPIC, name)).toList()).all(), timeout);
+        var topics = new HashMap<String, Topic>();
+        described.forEach((name, topic) -> {
+            var config = new HashMap<String, String>();
+            configs.get(new ConfigResource(ConfigResource.Type.TOPIC, name)).entries()
+                    .forEach(entry -> config.put(entry.name(), entry.value()));
+            topics.put(name, new Topic(topic.topicId().toString(), topic.partitions().size(), config));
+        });
+        return bind(settings, cluster, topics);
     }
 
     static Binding bind(Settings settings, String clusterId, Map<String, Topic> topics) {
