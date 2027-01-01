@@ -13,20 +13,20 @@ Done. The connector still refuses to start, and the README says so.
 | | Work | Why |
 |---|---|---|
 | 1 | Done: keep a task retrying as long as the coordinator, 15 minutes | Found by the AWS test |
-| 2 | A safe way to start the public connector | It refuses today. The supervised plugin needs an approval file made for each test. The ledger, the pinned IDs and the fingerprint already exist; what an operator must confirm is undecided |
-| 3 | A second AWS test with several open shards | The first never had two at once. It needs more write capacity than the free tier, so it has a cost to estimate first |
+| 2 | A safe way to start the public connector | It refuses today. The [design](startup-design.md) is approved and not built yet |
+| 3 | A second AWS test with several open shards, in both delivery modes | The first never had two at once and only tested exactly-once. It needs more write capacity than the free tier, so it has a cost to estimate first |
 | 4 | Measure task restarts with many shards, and prune finished shards from the ledger | Both grow with the table |
 | 5 | Test with three brokers, and lose one | Only single brokers were used |
-| 6 | Java 21 | See below |
+| 6 | Java 17 | See below |
 | 7 | An installable archive with licences, and the worker settings it needs | There is none |
 | 8 | Metrics, or at least documented log messages to alert on | A halt at 23 hours cannot be undone, so someone must act on the 12-hour warning |
 | 9 | Review by someone who did not write it | The design review was mostly a review of the author's own work |
 
-**Java.** The code already compiles for Java 21, but the tests have not been run on it. Java 17 needs changes in at least five files that use pattern matching in `switch`. Recommendation: 21 first, and 17 if users ask.
+**Java.** The connector is meant to be added to existing Kafka Connect clusters, which may still run Java 17. At least five files use pattern matching in `switch`, which needs changing. The code already compiles for Java 21, but the tests have only run on 25.
 
 ## Recommended order
 
-The rest of goal 2, in the order listed. Item 2 starts with a short design for the owner to approve.
+The rest of goal 2, in the order listed. The change that lets the public connector start comes last, after items 3, 5 and 9.
 
 ## Question for the owner
 
