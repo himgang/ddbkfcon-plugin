@@ -120,5 +120,5 @@ Transforms and `errors.tolerance=all` stay refused, because they could drop or c
 2. **Done:** at-least-once recovery (`AtLeastOnceSlot`), with its own [crash, frozen worker and shard change tests](../tests/connect-eos/live-reader.md#at-least-once). They show that nothing is skipped; repeats are allowed.
 3. **Done:** Java 17, and one [installable archive](testing.md#the-installable-archive).
 4. **Done:** [live tests on a shared Connect cluster](../tests/connect-eos/live-reader.md#on-a-shared-cluster) with other connectors running, in both guarantees. `LATEST` with a crash, lost internal topics, and `required` on a cluster that does not support it are tested without other connectors, in steps 1 and 2.
-5. Move the supervised plugin onto the same code, so later AWS tests run what will be released.
+5. **Done:** the [supervised plugin](supervised-aws-test.md) starts through the same code, so later AWS tests run what will be released. It keeps its table name guard and approval file. The AWS test tools support both guarantees. The earlier startup (`LedgerInit`, `RunningWorker`, the sealed profile) now runs only in older tests and can be removed with step 6.
 6. **Remove the refusal in a separate, final pull request,** after the second AWS test in both modes, the three-broker test and the independent review.

@@ -14,9 +14,9 @@ import sys
 import time
 from urllib.error import URLError
 
-from build_supervised_plugin import CLASS, build
+from build_supervised_plugin import build
 from connect_eos_env import worker_environment
-from connect_eos_ledger_rollover import CONFIG, NAME, TOPIC, deploy, stopped
+from connect_eos_ledger_rollover import NAME, TOPIC, deploy_supervised, stopped
 from connect_eos_rest import ConnectRest
 from free_port import free_port
 
@@ -217,8 +217,7 @@ class Runner:
 
     def output(self, step):
         """True once every confirmed change is in Kafka. Anything wrong raises."""
-        code, text = self.tool('OutputCheck', self.dir / 'worker.properties', self.dir / 'connector.properties',
-                               self.journal(step))
+        code, text = self.tool('OutputCheck', self.dir / 'plugins' / NAME / 'supervised.properties', self.journal(step))
         self.last_output = [line for line in text.splitlines() if 'COMPLETE' in line or line.startswith('Delay')]
         if code not in (0, 3):
             self.report('The output check itself failed and will be repeated; see tools.log')
@@ -435,7 +434,7 @@ class Runner:
         raise Interrupted('asked to stop')
 
 
-def prepare(directory, stream, endpoint):
+def prepare(directory, stream, endpoint, delivery):
     root = Path(__file__).resolve().parent.parent
     work = Path(directory).resolve()
     parts = stream.split('/')
@@ -460,8 +459,8 @@ def prepare(directory, stream, endpoint):
             if f'/{parts[1]}-{profile}/' not in identity.stdout:
                 raise SystemExit(f'The profile {profile} is not the role {parts[1]}-{profile}: '
                                  + (identity.stderr or identity.stdout).strip())
-    print(f'Directory: {work}\nStream: {stream}\nThis sets up Kafka here, records the first start and approves the '
-          'connector for this stream.\nThe connector must then start within 23 hours.')
+    print(f'Directory: {work}\nStream: {stream}\nDelivery: {delivery}\nThis sets up Kafka here and approves the connector '
+          'for this stream.')
     if input('Type the table name to approve: ').strip() != parts[1]:
         raise SystemExit('Nothing was changed.')
 
@@ -496,18 +495,13 @@ auto.create.topics.enable=false
              'halted': None, 'outages': 0, 'kills': 0, 'reads': 0}
     (work / 'state.json').write_text(json.dumps(state))
     runner = Runner(work)
-    runner.active = 'none'
-    try:
-        runner.start_broker()
-        config = {**CONFIG, 'connector.class': CLASS, 'stream.arn': stream}
-        deployed = deploy(kafka, work, state['bootstrap'], cluster, plugins, config, subprocess.check_call)
-    finally:
-        runner.end_all()
+    deployed = deploy_supervised(kafka, work, state['bootstrap'], plugins, stream, subprocess.check_call,
+                                 exactly_once=delivery == 'exactly-once')
     text = deployed.properties.read_text()
     (work / 'worker2.properties').write_text(text.replace(f':{deployed.port}\n', f':{deployed.second_port}\n'))
     runner.save(approved=deployed.approved, ports={'worker': deployed.port, 'worker2': deployed.second_port},
                 prepared=time.time())
-    runner.report('Prepared and approved')
+    runner.report(f'Prepared and approved, {delivery}')
 
 
 def show(directory):
@@ -540,13 +534,14 @@ def main():
             command.add_argument('directory')
         if name == 'prepare':
             command.add_argument('stream')
+            command.add_argument('--delivery', choices=('exactly-once', 'at-least-once'), required=True)
             command.add_argument('--emulator', help='test only: an emulator on 127.0.0.1, with short steps')
         if name in ('run', 'start'):
             command.add_argument('--until', choices=Runner.STEPS, required=True)
     args = parser.parse_args()
     os.umask(0o077)
     if args.command == 'prepare':
-        prepare(args.directory, args.stream, args.emulator)
+        prepare(args.directory, args.stream, args.emulator, args.delivery)
     elif args.command == 'run':
         raise SystemExit(Runner(args.directory).run(args.until))
     elif args.command == 'start':

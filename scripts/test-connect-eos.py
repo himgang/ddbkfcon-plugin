@@ -189,15 +189,15 @@ auto.create.topics.enable=false
             exercise(root, kafka, work, broker, cluster, spawn, run, exited, child)
             raise SystemExit(0)
         emulator = os.environ.get('CONNECT_EMULATOR_PORT')
+        repeats = os.environ.get('CONNECT_AWS_AT_LEAST_ONCE') == '1'
         if emulator and os.environ.get('CONNECT_AWS_RUNNER_ONLY') == '1':
             from connect_eos_aws_runner import exercise
-            exercise(root, kafka, work, run, emulator)
+            exercise(root, kafka, work, run, emulator, exactly_once=not repeats)
             raise SystemExit(0)
-        if emulator or os.environ.get('CONNECT_AWS_REHEARSAL_ONLY') == '1':
+        if emulator or os.environ.get('CONNECT_AWS_REHEARSAL_ONLY') == '1' or repeats:
             from connect_eos_rehearsal import exercise
-            exercise(root, kafka, work, broker, cluster, spawn, run, exited, child, emulator=emulator)
+            exercise(root, kafka, work, broker, cluster, spawn, run, exited, child, emulator=emulator, exactly_once=not repeats)
             raise SystemExit(0)
-        rollover = os.environ.get('CONNECT_LEDGER_ROLLOVER_ONLY') == '1'
         frozen = os.environ.get('CONNECT_LEDGER_FROZEN_WORKER_ONLY') == '1'
         configured = os.environ.get('CONNECT_CONFIGURED_ROLLOVER_ONLY') == '1'
         if os.environ.get('CONNECT_CONFIGURED_START_ONLY') == '1':
@@ -218,11 +218,11 @@ auto.create.topics.enable=false
                 from connect_eos_shared_cluster import exercise
                 exercise(root, kafka, work, broker, cluster, spawn, run, exited, child, exactly_once=exactly_once)
                 raise SystemExit(0)
-        if rollover + frozen + configured > 1:
+        if frozen and configured:
             raise SystemExit('Select one ledger case')
-        if rollover or frozen or configured:
+        if frozen or configured:
             from connect_eos_ledger_rollover import exercise
-            exercise(root, kafka, work, broker, cluster, spawn, run, exited, child, frozen=frozen, configured=configured)
+            exercise(root, kafka, work, broker, cluster, spawn, run, exited, child, frozen=frozen)
             raise SystemExit(0)
         transfer = os.environ.get('CONNECT_MULTI_TASK_TRANSFER_ONLY') == '1'
         restart = os.environ.get('CONNECT_MULTI_TASK_RESTART_ONLY') == '1'

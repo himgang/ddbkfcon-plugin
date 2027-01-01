@@ -29,7 +29,7 @@ jobs:
           - group: assignment
             modes: CONNECT_MULTI_TASK_ONLY CONNECT_MULTI_TASK_RESTART_ONLY CONNECT_MULTI_TASK_TRANSFER_ONLY CONNECT_REASSIGNMENT_ONLY
           - group: live-reader
-            modes: CONNECT_LIVE_READER_ONLY CONNECT_LIVE_READER_PRECOMMIT_CRASH_ONLY CONNECT_LEDGER_ROLLOVER_ONLY CONNECT_LEDGER_FROZEN_WORKER_ONLY CONNECT_SUPERVISED_PLUGIN_ONLY CONNECT_AWS_REHEARSAL_ONLY
+            modes: CONNECT_LIVE_READER_ONLY CONNECT_LIVE_READER_PRECOMMIT_CRASH_ONLY CONNECT_LEDGER_FROZEN_WORKER_ONLY CONNECT_SUPERVISED_PLUGIN_ONLY CONNECT_AWS_REHEARSAL_ONLY CONNECT_AWS_AT_LEAST_ONCE
           - group: configured
             java: '25'
             modes: CONNECT_CONFIGURED_START_ONLY CONNECT_CONFIGURED_ROLLOVER_ONLY
@@ -38,7 +38,7 @@ jobs:
           - group: shared-cluster
             modes: CONNECT_SHARED_CLUSTER_ONLY CONNECT_SHARED_CLUSTER_AT_LEAST_ONCE_ONLY
           - group: emulators
-            modes: EMULATOR_localstack EMULATOR_dynamodb-local AWS_TEST_TABLE AWS_TEST_RUNNER
+            modes: EMULATOR_localstack EMULATOR_dynamodb-local AWS_TEST_TABLE AWS_TEST_RUNNER AWS_TEST_RUNNER_AT_LEAST_ONCE
           - group: suite-and-retention
             modes: DEFAULT_SUITE RETENTION
     name: ${{ matrix.group }}
@@ -79,6 +79,7 @@ jobs:
               RETENTION) bash scripts/test-retention-restart.sh --docker ;;
               AWS_TEST_TABLE) bash scripts/test-aws-test-table.sh ;;
               AWS_TEST_RUNNER) CONNECT_AWS_RUNNER_ONLY=1 CONNECT_EMULATOR_ONLY=dynamodb-local bash scripts/test-connect-eos.sh --docker ;;
+              AWS_TEST_RUNNER_AT_LEAST_ONCE) CONNECT_AWS_AT_LEAST_ONCE=1 CONNECT_AWS_RUNNER_ONLY=1 CONNECT_EMULATOR_ONLY=dynamodb-local bash scripts/test-connect-eos.sh --docker ;;
               EMULATOR_*)
                 # The script pins each image by digest and never pulls.
                 image=$(sed -n "/^  ${mode#EMULATOR_})/,/;;/s/^ *emulator_image=//p" scripts/test-connect-eos.sh)
