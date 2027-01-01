@@ -12,7 +12,7 @@ The connector copies changes only. It takes no snapshot of existing items.
 
 ## Install
 
-Unpack the ZIP into a directory on the `plugin.path` of every worker, then restart the workers. To build it yourself, see [testing](testing.md#the-installable-archive).
+Download the ZIP from [Releases](https://github.com/himgang/ddbkfcon-plugin/releases). Unpack it into a directory on the `plugin.path` of every worker, then restart the workers. To build it yourself, see [testing](testing.md#the-installable-archive).
 
 ## Configure
 

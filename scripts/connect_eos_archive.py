@@ -1,5 +1,6 @@
 """Install the ZIP as a user would, and run the public connector with the user guide's own configuration against a local
 stand-in for DynamoDB, through a worker crash."""
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -109,5 +110,6 @@ def exercise(root, kafka, work, broker, cluster, spawn, run, exited, broker_proc
     result = wait(lambda: output(r'(?m)^COMPLETE: '), 'every change in Kafka')
     wait(running, 'healthy connector')
     print(next(line for line in result.splitlines() if line.startswith('COMPLETE')), flush=True)
+    print(f'SHA-256 {hashlib.sha256(archive.read_bytes()).hexdigest()}  {archive.name}', flush=True)
     print(f'PASS: installed {archive.name} ({archive.stat().st_size >> 20} MiB, {len(list(installed.glob("*.jar")))} JARs); the '
           "public connector ran with the user guide's configuration and lost nothing in a worker crash", flush=True)

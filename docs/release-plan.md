@@ -26,7 +26,7 @@ Done.
 
 ## Recommended order
 
-**Pre-release for testing first,** as the owner decided on 1 January 2027. Its code and documents are ready. It must say plainly that:
+**Pre-release for testing first,** as the owner decided on 1 January 2027. Its [release notes](releases/0.1.0-alpha.1.md) are ready. They must say plainly that:
 
 - it is for testing, not for data that matters
 - real DynamoDB has only been tested with one open shard at a time, with exactly-once delivery and an earlier startup
