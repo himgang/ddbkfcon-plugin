@@ -1,6 +1,6 @@
 # Making a release
 
-Build from a clean checkout of the release commit, with Java 17. On one machine, the same commit gives the same ZIP. CI builds one with another checksum.
+Build from a clean checkout of the release commit, with Java 17. The same commit then gives the same ZIP on any machine with the same Java 17 release.
 
 ```sh
 mvn clean verify
@@ -8,7 +8,7 @@ mvn -pl ddbkfcon-connector dependency:build-classpath -DincludeScope=runtime -Dm
 mkdir release && python3 scripts/build_archive.py release
 ```
 
-Before publishing, run the `CONNECT_ARCHIVE_ONLY` [live test](../testing.md#live-kafka-tests) on the same commit and machine, and check that it prints the same SHA-256 as the ZIP.
+Before publishing, run the `CONNECT_ARCHIVE_ONLY` [live test](../testing.md#live-kafka-tests) on the same commit, and check that it and CI print the same SHA-256 as the ZIP.
 
 ## GitHub
 
