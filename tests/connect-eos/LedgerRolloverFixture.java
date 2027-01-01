@@ -42,6 +42,10 @@ public final class LedgerRolloverFixture extends SupervisedSource {
             "arn:aws:dynamodb:us-east-1:000000000000:table/synthetic/stream/2026-01-01T00:00:00.000";
     private static final LedgerDeployment.Settings SETTINGS = new LedgerDeployment.Settings(
             NAME, STREAM, 2, NAME + "-output", NAME + "-offsets", NAME + "-witness", NAME + "-ledger");
+    /** Started from its configuration alone, with no init command or approval file. */
+    private static final LedgerDeployment.Settings CONFIGURED = new LedgerDeployment.Settings(NAME, STREAM, 2,
+            NAME + "-output", null, NAME + "-ddbkfcon-witness", NAME + "-ddbkfcon-ledger",
+            Integer.toString(LedgerDeployment.MAX_MESSAGE_BYTES));
     private static final Duration TIMEOUT = Duration.ofSeconds(30);
     private static final Instant CREATED = System.getenv("DDBKFCON_LIVE_CREATED") == null ? null
             : Instant.ofEpochMilli(Long.parseLong(System.getenv("DDBKFCON_LIVE_CREATED")));
@@ -66,7 +70,9 @@ public final class LedgerRolloverFixture extends SupervisedSource {
     @Override Duration interval() { return Duration.ofMillis(500); }
     @Override public Class<? extends Task> taskClass() { return FixtureTask.class; }
 
-    @Override ConnectorContext observed(ConnectorContext connect) {
+    @Override ConnectorContext observed(ConnectorContext connect) { return crashing(connect); }
+
+    private static ConnectorContext crashing(ConnectorContext connect) {
         return new ConnectorContext() {
             @Override public void requestTaskReconfiguration() {
                 // The ledger already holds the new shards here, and Connect has not heard of them.
@@ -87,9 +93,24 @@ public final class LedgerRolloverFixture extends SupervisedSource {
     public static final class FixtureTask extends SupervisedTask {
         @Override DynamoDbStreamsClient streams(String streamArn) { return new InMemoryStreams(UUID.randomUUID().toString()); }
         @Override Class<? extends SupervisedSource> plugin() { return LedgerRolloverFixture.class; }
-        /** The worker's clock appears to have moved on while it was stopped. */
-        @Override Clock clock() {
-            return Files.exists(file("day-later")) ? Clock.offset(Clock.systemUTC(), Duration.ofHours(24)) : Clock.systemUTC();
+        @Override Clock clock() { return fixtureClock(); }
+    }
+
+    /** The worker's clock appears to have moved on while it was stopped. */
+    private static Clock fixtureClock() {
+        return Files.exists(file("day-later")) ? Clock.offset(Clock.systemUTC(), Duration.ofHours(24)) : Clock.systemUTC();
+    }
+
+    /** The startup that the public connector will use. */
+    public static final class Configured extends ConfiguredSource {
+        @Override DynamoDbStreamsClient streams(String streamArn) { return new InMemoryStreams("connector"); }
+        @Override ConnectorContext observed(ConnectorContext connect) { return crashing(connect); }
+        @Override Duration interval() { return Duration.ofMillis(500); }
+        @Override public Class<? extends Task> taskClass() { return Work.class; }
+
+        public static final class Work extends ConfiguredTask {
+            @Override DynamoDbStreamsClient streams(String streamArn) { return new InMemoryStreams(UUID.randomUUID().toString()); }
+            @Override Clock clock() { return fixtureClock(); }
         }
     }
 
@@ -165,16 +186,18 @@ public final class LedgerRolloverFixture extends SupervisedSource {
         }
 
         private static Record record(String shard, int index) {
+            // Made an hour before the rest, so a start at LATEST must skip it.
+            var created = index == 1 && Files.exists(file("old-first")) ? CREATED.minus(Duration.ofHours(1)) : CREATED;
             var id = Map.of("id", AttributeValue.fromS(shard + "/" + index));
             // Two images near DynamoDB's 400 KB item limit. JSON escaping makes each six times larger.
             if (shard.equals("shardId-00000000000000000000-b") && index == 2) {
                 var large = Map.of("id", id.get("id"), "pad", AttributeValue.fromS("\u0001".repeat(LARGE)));
                 return Record.builder().eventID(shard + "/" + index).eventName(OperationType.MODIFY).dynamodb(
-                        StreamRecord.builder().sequenceNumber(sequence(shard, index)).approximateCreationDateTime(CREATED).keys(id)
+                        StreamRecord.builder().sequenceNumber(sequence(shard, index)).approximateCreationDateTime(created).keys(id)
                                 .oldImage(large).newImage(large).build()).build();
             }
             return Record.builder().eventID(shard + "/" + index).eventName(OperationType.INSERT).dynamodb(
-                    StreamRecord.builder().sequenceNumber(sequence(shard, index)).approximateCreationDateTime(CREATED).keys(id).newImage(id).build()).build();
+                    StreamRecord.builder().sequenceNumber(sequence(shard, index)).approximateCreationDateTime(created).keys(id).newImage(id).build()).build();
         }
 
         @Override public String serviceName() { return "DynamoDbStreams"; }
@@ -185,7 +208,16 @@ public final class LedgerRolloverFixture extends SupervisedSource {
     public static final class Tool {
         public static void main(String[] args) {
             Map<io.github.himgang.ddbkfcon.coordination.CheckpointWireCodec.Shard, Entry> entries;
-            if (args[2].equals("take")) {
+            if (args[1].equals("configured")) {
+                if (args[2].equals("take")) {
+                    try (var store = LedgerDeployment.openOrInitialize(client(args[0]), CONFIGURED,
+                            binding -> { throw new IllegalStateException("no ledger"); }, TIMEOUT)) {
+                        entries = store.entries();
+                    }
+                } else {
+                    entries = LedgerDeployment.read(client(args[0]), CONFIGURED, TIMEOUT);
+                }
+            } else if (args[2].equals("take")) {
                 try (var store = LedgerDeployment.open(client(args[0]), SETTINGS, args[1], TIMEOUT)) {
                     entries = store.entries();
                 }

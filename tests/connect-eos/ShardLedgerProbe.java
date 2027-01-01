@@ -57,7 +57,7 @@ public final class ShardLedgerProbe {
         Map<String, Object> client = Map.of("bootstrap.servers", args[0]);
         String topic = args[1];
         try (var admin = Admin.create(client)) {
-            var binding = new Binding(admin.describeCluster().clusterId().get(), "ddb", "stream", 2, "o", "w", create(admin, topic));
+            var binding = new Binding(admin.describeCluster().clusterId().get(), "ddb", "stream", 2, "o", "w", create(admin, topic), "data");
             var init = new Init("ledger-1", binding, Instant.now());
             rejects("no init record", () -> ShardLedgerStore.open(client, topic, "ledger-1", binding, WAIT));
             ShardLedgerStore.initialize(client, topic, init, WAIT);

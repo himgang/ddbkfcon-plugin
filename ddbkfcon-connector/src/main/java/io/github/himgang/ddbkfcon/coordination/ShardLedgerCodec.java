@@ -16,9 +16,11 @@ package io.github.himgang.ddbkfcon.coordination;
 import static io.github.himgang.ddbkfcon.coordination.CheckpointWireCodec.*;
 
 import io.github.himgang.ddbkfcon.coordination.ShardLedger.Binding;
+import io.github.himgang.ddbkfcon.coordination.ShardLedger.CreatedSince;
 import io.github.himgang.ddbkfcon.coordination.ShardLedger.Entry;
 import io.github.himgang.ddbkfcon.coordination.ShardLedger.ExactSequence;
 import io.github.himgang.ddbkfcon.coordination.ShardLedger.Init;
+import io.github.himgang.ddbkfcon.coordination.ShardLedger.InitialPosition;
 import io.github.himgang.ddbkfcon.coordination.ShardLedger.Mark;
 import io.github.himgang.ddbkfcon.coordination.ShardLedger.Start;
 import io.github.himgang.ddbkfcon.coordination.ShardLedger.Status;
@@ -40,7 +42,7 @@ public final class ShardLedgerCodec {
     }
 
     /** V1: type, version, ledger ID, cluster ID, connector, stream, slot count, then the offset, witness and
-     * ledger topic IDs, and the creation time. Times are signed big-endian epoch milliseconds. */
+     * ledger topic IDs, the output topic, the creation time and the initial position. Times are signed big-endian epoch milliseconds. */
     public static byte[] encodeInit(Init init) {
         return write(out -> {
             var binding = init.binding();
@@ -54,7 +56,9 @@ public final class ShardLedgerCodec {
             writeText(out, binding.offsetTopicId());
             writeText(out, binding.witnessTopicId());
             writeText(out, binding.ledgerTopicId());
+            writeText(out, binding.dataTopic());
             out.writeLong(init.createdAt().toEpochMilli());
+            out.writeByte(init.initialPosition() == InitialPosition.LATEST ? 2 : 1);
         });
     }
 
@@ -63,11 +67,16 @@ public final class ShardLedgerCodec {
             require(in.get() == INIT, "not an init record");
             require(in.get() == VERSION, "unsupported init version");
             return new Init(readText(in), new Binding(readText(in), readText(in), readText(in), in.getInt(),
-                    readText(in), readText(in), readText(in)), Instant.ofEpochMilli(in.getLong()));
+                    readText(in), readText(in), readText(in), readText(in)), Instant.ofEpochMilli(in.getLong()),
+                    switch (in.get()) {
+                        case 1 -> InitialPosition.TRIM_HORIZON;
+                        case 2 -> InitialPosition.LATEST;
+                        default -> throw new IllegalArgumentException("invalid initial position");
+                    });
         });
     }
 
-    /** V1: type, version, shard, slot, parent tag and optional ID, start tag and optional sequence,
+    /** V1: type, version, shard, slot, parent tag and optional ID, start tag and optional sequence or time,
      * unread-since time, generation, status, then for started and finished entries the mark's partition, offset,
      * checkpoint, time tag and optional unread-since time. */
     public static byte[] encodeEntry(Entry entry) {
@@ -81,6 +90,9 @@ public final class ShardLedgerCodec {
             if (entry.start() instanceof ExactSequence exact) {
                 out.writeByte(2);
                 writeText(out, exact.sequence());
+            } else if (entry.start() instanceof CreatedSince since) {
+                out.writeByte(3);
+                out.writeLong(since.time().toEpochMilli());
             } else {
                 out.writeByte(1);
             }
@@ -122,6 +134,7 @@ public final class ShardLedgerCodec {
             Start start = switch (in.get()) {
                 case 1 -> TrimHorizon.INSTANCE;
                 case 2 -> new ExactSequence(readText(in));
+                case 3 -> new CreatedSince(Instant.ofEpochMilli(in.getLong()));
                 default -> throw new IllegalArgumentException("invalid start tag");
             };
             var unreadSince = Instant.ofEpochMilli(in.getLong());

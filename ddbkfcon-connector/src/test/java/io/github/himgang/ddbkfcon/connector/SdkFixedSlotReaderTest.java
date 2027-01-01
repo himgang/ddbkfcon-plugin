@@ -135,6 +135,28 @@ public final class SdkFixedSlotReaderTest {
     }
 
     @Test
+    public void latestSkipsOnlyLeadingOldChangesAndThenResumesNormally() {
+        var sdk = new FakeSdk();
+        var since = new StartingPositionVerifier.CreatedSince(NOW);
+        sdk.pages.add(page("more", record(FIRST, NOW.minusSeconds(9))));
+        // Once one change is new enough, a later one with an older or missing time is still delivered.
+        sdk.pages.add(page("more", record(FIRST, NOW.minusSeconds(1)), record(SECOND, NOW), record(THIRD, NOW.minusSeconds(5))));
+        var reader = reader(sdk);
+        assertTrue(reader.pollFresh(since).isEmpty());
+        var batch = reader.pollFresh(since);
+        assertEquals(batch.size(), 3);
+        assertEquals(sdk.opens, List.of(horizonRequest()));
+        assertEquals(Durable.commit(batch, null).checkpoint().position(), new Sequence(THIRD));
+        // Without a creation time, a change is delivered rather than skipped.
+        sdk.pages.add(page("more", record(FIRST)));
+        assertEquals(reader(sdk).pollFresh(since).size(), 2);
+        // A closed shard with only old changes finishes without output.
+        sdk.pages.add(page(null, record(FIRST, NOW.minusSeconds(9))));
+        var end = Durable.commit(reader(sdk).pollFresh(since), null);
+        assertEquals(end.checkpoint().kind(), Kind.SHARD_END);
+    }
+
+    @Test
     public void witnessRecordsTheNewestIncludedChangeAndNeverMovesBack() {
         var sdk = new FakeSdk();
         var bound = NOW.minus(Duration.ofHours(1));

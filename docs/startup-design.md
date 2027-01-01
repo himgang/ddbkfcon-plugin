@@ -1,6 +1,6 @@
 # Starting the public connector
 
-**Status: approved by the owner on 1 January 2027, not built yet. The public connector still refuses to start.**
+**Status: approved by the owner on 1 January 2027. Build step 1 is done and only test plugins can run it. The public connector still refuses to start.**
 
 ## Decision
 
@@ -72,7 +72,7 @@ In both modes the connector halts at the 23-hour limit, and starts children only
 `initial.position` works like the KCL setting, which is [only used when leases are first created](https://docs.aws.amazon.com/streams/latest/dev/kcl-configuration.html):
 
 - `TRIM_HORIZON` (default, as in KCL): everything DynamoDB still has, up to 24 hours back.
-- `LATEST`: only changes made after the first start. The connector would read from the oldest change and skip older ones by creation time. Asking AWS for the latest position instead could lose changes if a worker crashed before saving its first one.
+- `LATEST`: changes made from five minutes before the first start. The margin allows for clocks that differ. The connector reads from the oldest change and skips older ones by creation time. Asking AWS for the latest position instead could lose changes if a worker crashed before saving its first one.
 
 **What this gives up.** If the ledger, witnesses and offsets are all lost together, that looks like a first start. With `TRIM_HORIZON`, retained changes are sent again and expired ones are missed without an error. KCL has the same limit when its lease table is lost. The `init` command would have caught this; losing only some of the state is still caught.
 
@@ -105,6 +105,7 @@ Transforms and `errors.tolerance=all` stay refused, because they could drop or c
 
 - Changing the stream, output topic or `tasks.max` needs a new connector name, because shards are tied to task slots. KCL has no such limit, so this is worth improving later.
 - Events are JSON only. Other converters, such as Avro, would need witnesses to be written another way.
+- A first start checks for saved offsets only for the shards DynamoDB still lists. Offsets of older shards cannot be found through Connect.
 - If `transforms` is set through a config provider, its value can change later without the connector being told. See [configuration safety](config-safety.md).
 
 ## Rules this changes
@@ -113,7 +114,7 @@ Transforms and `errors.tolerance=all` stay refused, because they could drop or c
 
 ## How it would be built
 
-1. Startup from configuration: internal topics, first-start rules, `initial.position`, and connector-level settings, with exactly-once first because its recovery exists.
+1. **Done, exactly-once only:** startup from configuration (`ConfiguredSource`). `exactly.once.support=requested` is refused until step 2. Covers internal topics, first-start rules, `initial.position`, and connector-level settings. See the [live tests](../tests/connect-eos/live-reader.md#started-from-configuration).
 2. At-least-once recovery, with its own crash, frozen worker and shard change tests. They must show that nothing is skipped; repeats are allowed.
 3. Java 17, and one installable archive.
 4. Live tests on a **shared** Connect cluster with another connector running: first start, restart, each kind of partial loss, `LATEST` with a crash, both guarantees, and `required` on a cluster that does not support it.

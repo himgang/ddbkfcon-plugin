@@ -41,7 +41,7 @@ public class ShardLedgerStoreTest {
     private static final Duration SHORT = Duration.ofMillis(300);
     private static final Shard SHARD = new Shard("stream", "shard");
     private static final Shard CHILD = new Shard("stream", "child");
-    private static final Binding BINDING = new Binding("cluster", "ddb", "stream", 2, "o", "w", "l");
+    private static final Binding BINDING = new Binding("cluster", "ddb", "stream", 2, "o", "w", "l", "data");
     private static final Instant T0 = Instant.EPOCH;
     private static final Init INIT = new Init("ledger-1", BINDING, T0);
     private static final Entry PLANNED = plan(INIT, Map.of(), SHARD, 1, null, TrimHorizon.INSTANCE, T0, 1);
@@ -71,6 +71,31 @@ public class ShardLedgerStoreTest {
         var second = new MockProducer<>(true, new ByteArraySerializer(), new ByteArraySerializer());
         assertRejected("used before", () -> ShardLedgerStore.initialize(second, committed, uncommitted, TOPIC, INIT, SHORT));
         assertTrue(second.history().isEmpty());
+    }
+
+    @Test
+    public void onlyALedgerWithoutCommittedRecordsAsksForAFirstStart() {
+        // An aborted first attempt leaves offsets behind, but nothing committed.
+        committed.updateEndOffsets(Map.of(P0, 0L));
+        try (var store = ShardLedgerStore.openOrInitialize(producer, committed, uncommitted, TOPIC, BINDING, () -> INIT, SHORT)) {
+            assertEquals(store.init(), INIT);
+            assertEquals(store.entries(), Map.of());
+        }
+        assertEquals(ShardLedgerCodec.decodeInit(producer.history().getFirst().value()), INIT);
+
+        setUp();
+        append(INIT);
+        append(STARTED);
+        var existing = ShardLedgerStore.openOrInitialize(producer, committed, uncommitted, TOPIC, BINDING,
+                () -> { throw new AssertionError("not a first start"); }, SHORT);
+        assertEquals(existing.entries(), Map.of(SHARD, STARTED));
+        assertTrue(producer.history().isEmpty());
+
+        // A refusal writes nothing.
+        setUp();
+        assertRejected("refused", () -> ShardLedgerStore.openOrInitialize(producer, committed, uncommitted, TOPIC, BINDING,
+                () -> { throw new IllegalArgumentException("refused"); }, SHORT));
+        assertTrue(producer.history().isEmpty());
     }
 
     @Test

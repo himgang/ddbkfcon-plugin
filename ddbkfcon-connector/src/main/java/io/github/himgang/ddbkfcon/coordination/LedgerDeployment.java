@@ -18,18 +18,24 @@ import static io.github.himgang.ddbkfcon.coordination.CheckpointWireCodec.requir
 import io.github.himgang.ddbkfcon.coordination.CheckpointWireCodec.Shard;
 import io.github.himgang.ddbkfcon.coordination.ShardLedger.Binding;
 import io.github.himgang.ddbkfcon.coordination.ShardLedger.Entry;
+import io.github.himgang.ddbkfcon.coordination.ShardLedger.Init;
 import java.time.Duration;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.function.Function;
+import java.util.stream.Stream;
 import org.apache.kafka.clients.admin.Admin;
+import org.apache.kafka.clients.admin.TopicDescription;
 import org.apache.kafka.common.KafkaFuture;
 import org.apache.kafka.common.config.ConfigResource;
+import org.apache.kafka.common.errors.UnknownTopicOrPartitionException;
 import org.apache.kafka.connect.errors.ConnectException;
 
 /** Reads the real cluster and topic identities a ledger is bound to, and refuses topics that could lose
@@ -41,20 +47,29 @@ public final class LedgerDeployment {
 
     private LedgerDeployment() { }
 
+    static final String UNKNOWN = "unknown";
+
+    /** The offset topic is null if it is not known. {@code createdMessageBytes} is the message size Connect will
+     * give the data topic if it creates it, or null if that topic must exist. */
     public record Settings(String connector, String streamIncarnation, int slotCount, String dataTopic,
-                           String offsetTopic, String witnessTopic, String ledgerTopic) {
+                           String offsetTopic, String witnessTopic, String ledgerTopic, String createdMessageBytes) {
         public Settings {
             require(Set.of(connector, streamIncarnation).stream().noneMatch(String::isBlank), "blank identity");
-            require(new HashSet<>(List.of(dataTopic, offsetTopic, witnessTopic, ledgerTopic)).size() == 4,
-                    "data, offset, witness and ledger topics must differ");
+            var topics = Stream.of(dataTopic, offsetTopic, witnessTopic, ledgerTopic).filter(Objects::nonNull).toList();
+            require(new HashSet<>(topics).size() == topics.size(), "data, offset, witness and ledger topics must differ");
+        }
+
+        public Settings(String connector, String streamIncarnation, int slotCount, String dataTopic,
+                        String offsetTopic, String witnessTopic, String ledgerTopic) {
+            this(connector, streamIncarnation, slotCount, dataTopic, offsetTopic, witnessTopic, ledgerTopic, null);
         }
 
         private List<String> recoveryTopics() {
-            return List.of(offsetTopic, witnessTopic, ledgerTopic);
+            return Stream.of(offsetTopic, witnessTopic, ledgerTopic).filter(Objects::nonNull).toList();
         }
 
         private List<String> topics() {
-            return List.of(dataTopic, offsetTopic, witnessTopic, ledgerTopic);
+            return Stream.concat(Stream.of(dataTopic), recoveryTopics().stream()).toList();
         }
     }
 
@@ -67,6 +82,14 @@ public final class LedgerDeployment {
                 inspect(clientSettings, settings, timeout), timeout);
     }
 
+    /** Startup from the connector configuration: as {@link #open}, or initializes the ledger at a first start. */
+    public static ShardLedgerStore openOrInitialize(Map<String, ?> clientSettings, Settings settings,
+                                                    Function<Binding, Init> firstStart, Duration timeout) {
+        var binding = inspect(clientSettings, settings, timeout);
+        return ShardLedgerStore.openOrInitialize(clientSettings, settings.ledgerTopic(), binding,
+                () -> firstStart.apply(binding), timeout);
+    }
+
     /** Read-only view for tasks, with the same checks. It takes nothing over. */
     public static Map<Shard, Entry> read(Map<String, ?> clientSettings, Settings settings, String ledgerId,
                                          Duration timeout) {
@@ -74,11 +97,25 @@ public final class LedgerDeployment {
                 inspect(clientSettings, settings, timeout), timeout);
     }
 
+    /** As above, for a connector configuration that does not name a ledger. */
+    public static Map<Shard, Entry> read(Map<String, ?> clientSettings, Settings settings, Duration timeout) {
+        return ShardLedgerStore.read(clientSettings, settings.ledgerTopic(), inspect(clientSettings, settings, timeout), timeout);
+    }
+
     static Binding inspect(Map<String, ?> clientSettings, Settings settings, Duration timeout) {
         try (var admin = Admin.create(new HashMap<>(clientSettings))) {
             var cluster = get(admin.describeCluster().clusterId(), timeout);
-            var described = get(admin.describeTopics(settings.topics()).allTopicNames(), timeout);
-            var configs = get(admin.describeConfigs(settings.topics().stream()
+            var described = new HashMap<String, TopicDescription>();
+            for (var requested : admin.describeTopics(settings.topics()).topicNameValues().entrySet()) {
+                try {
+                    described.put(requested.getKey(), get(requested.getValue(), timeout));
+                } catch (ConnectException failure) {
+                    // Connect creates the data topic with the first change, so it may not exist yet.
+                    if (settings.createdMessageBytes() == null || !requested.getKey().equals(settings.dataTopic())
+                            || !(failure.getCause() instanceof UnknownTopicOrPartitionException)) throw failure;
+                }
+            }
+            var configs = get(admin.describeConfigs(described.keySet().stream()
                     .map(name -> new ConfigResource(ConfigResource.Type.TOPIC, name)).toList()).all(), timeout);
             var topics = new HashMap<String, Topic>();
             described.forEach((name, topic) -> {
@@ -93,7 +130,12 @@ public final class LedgerDeployment {
 
     static Binding bind(Settings settings, String clusterId, Map<String, Topic> topics) {
         // An event too large for its topic would fail the same way on every retry until the shard expired.
-        requireSize(topics.get(settings.dataTopic()).config().get("max.message.bytes"), settings.dataTopic() + " max.message.bytes");
+        var data = topics.get(settings.dataTopic());
+        if (data == null) {
+            requireSize(settings.createdMessageBytes(), "connector setting topic.creation.default.max.message.bytes");
+        } else {
+            requireSize(data.config().get("max.message.bytes"), "topic " + settings.dataTopic() + " max.message.bytes");
+        }
         for (var name : settings.recoveryTopics()) {
             var config = topics.get(name).config();
             require("false".equals(config.get("unclean.leader.election.enable")),
@@ -107,11 +149,11 @@ public final class LedgerDeployment {
         require(topics.get(settings.ledgerTopic()).partitions() == 1,
                 settings.ledgerTopic() + " must have exactly one partition");
         return new Binding(clusterId, settings.connector(), settings.streamIncarnation(), settings.slotCount(),
-                topics.get(settings.offsetTopic()).id(), topics.get(settings.witnessTopic()).id(),
-                topics.get(settings.ledgerTopic()).id());
+                settings.offsetTopic() == null ? UNKNOWN : topics.get(settings.offsetTopic()).id(),
+                topics.get(settings.witnessTopic()).id(), topics.get(settings.ledgerTopic()).id(), settings.dataTopic());
     }
 
-    static void requireSize(String configured, String name) {
+    public static void requireSize(String configured, String name) {
         long value;
         try {
             value = configured == null ? 0 : Long.parseLong(configured);

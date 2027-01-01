@@ -199,11 +199,16 @@ auto.create.topics.enable=false
             raise SystemExit(0)
         rollover = os.environ.get('CONNECT_LEDGER_ROLLOVER_ONLY') == '1'
         frozen = os.environ.get('CONNECT_LEDGER_FROZEN_WORKER_ONLY') == '1'
-        if rollover and frozen:
+        configured = os.environ.get('CONNECT_CONFIGURED_ROLLOVER_ONLY') == '1'
+        if os.environ.get('CONNECT_CONFIGURED_START_ONLY') == '1':
+            from connect_eos_configured_start import exercise
+            exercise(root, kafka, work, broker, cluster, spawn, run, exited, child)
+            raise SystemExit(0)
+        if rollover + frozen + configured > 1:
             raise SystemExit('Select one ledger case')
-        if rollover or frozen:
+        if rollover or frozen or configured:
             from connect_eos_ledger_rollover import exercise
-            exercise(root, kafka, work, broker, cluster, spawn, run, exited, child, frozen=frozen)
+            exercise(root, kafka, work, broker, cluster, spawn, run, exited, child, frozen=frozen, configured=configured)
             raise SystemExit(0)
         transfer = os.environ.get('CONNECT_MULTI_TASK_TRANSFER_ONLY') == '1'
         restart = os.environ.get('CONNECT_MULTI_TASK_RESTART_ONLY') == '1'

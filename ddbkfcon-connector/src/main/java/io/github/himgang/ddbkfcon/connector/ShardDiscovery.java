@@ -18,7 +18,6 @@ import io.github.himgang.ddbkfcon.coordination.ShardLedger;
 import io.github.himgang.ddbkfcon.coordination.ShardLedger.Entry;
 import io.github.himgang.ddbkfcon.coordination.ShardLedger.Init;
 import io.github.himgang.ddbkfcon.coordination.ShardLedger.Status;
-import io.github.himgang.ddbkfcon.coordination.ShardLedger.TrimHorizon;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Comparator;
@@ -119,7 +118,7 @@ public final class ShardDiscovery {
             int slot = 0;
             for (int i = 1; i < load.length; i++) if (load[i] < load[slot]) slot = i;
             load[slot]++;
-            ready.add(ShardLedger.plan(init, ledger, shard, slot, parentId, TrimHorizon.INSTANCE,
+            ready.add(ShardLedger.plan(init, ledger, shard, slot, parentId, init.start(),
                     unreadSince, generation));
         }
         return new Plan(List.copyOf(ready), Set.copyOf(waiting), Set.copyOf(missed));
