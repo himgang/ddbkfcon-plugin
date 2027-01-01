@@ -43,13 +43,24 @@ public final class ShardLedger {
      * topic ID is "unknown" when the connector was started from its configuration, because Connect does not tell a
      * plugin which topic it uses. */
     public record Binding(String kafkaClusterId, String connector, String streamIncarnation, int slotCount,
-                          String offsetTopicId, String witnessTopicId, String ledgerTopicId, String dataTopic) {
+                          String offsetTopicId, String witnessTopicId, String ledgerTopicId, String dataTopic,
+                          Delivery delivery) {
+        public Binding(String kafkaClusterId, String connector, String streamIncarnation, int slotCount,
+                       String offsetTopicId, String witnessTopicId, String ledgerTopicId, String dataTopic) {
+            this(kafkaClusterId, connector, streamIncarnation, slotCount, offsetTopicId, witnessTopicId, ledgerTopicId,
+                    dataTopic, Delivery.EXACTLY_ONCE);
+        }
+
         public Binding {
+            require(delivery != null, "missing delivery guarantee");
             require(slotCount >= 1, "at least one slot is required");
             require(List.of(kafkaClusterId, connector, streamIncarnation, offsetTopicId, witnessTopicId, ledgerTopicId,
                     dataTopic).stream().noneMatch(String::isBlank), "blank identity in the ledger binding");
         }
     }
+
+    /** The two recover from different saved state, so a deployment keeps the one it started with. */
+    public enum Delivery { AT_LEAST_ONCE, EXACTLY_ONCE }
 
     public enum InitialPosition { TRIM_HORIZON, LATEST }
 
@@ -145,6 +156,7 @@ public final class ShardLedger {
         require(expected.witnessTopicId().equals(actual.witnessTopicId()), "witness topic was recreated");
         require(expected.ledgerTopicId().equals(actual.ledgerTopicId()), "ledger topic was recreated");
         require(expected.dataTopic().equals(actual.dataTopic()), "output topic changed");
+        require(expected.delivery() == actual.delivery(), "delivery guarantee changed (exactly.once.support)");
     }
 
     static Instant later(Instant known, Instant other) {

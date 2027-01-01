@@ -17,6 +17,7 @@ import static io.github.himgang.ddbkfcon.coordination.CheckpointWireCodec.requir
 
 import io.github.himgang.ddbkfcon.coordination.CheckpointWireCodec.Shard;
 import io.github.himgang.ddbkfcon.coordination.ShardLedger.Binding;
+import io.github.himgang.ddbkfcon.coordination.ShardLedger.Delivery;
 import io.github.himgang.ddbkfcon.coordination.ShardLedger.Entry;
 import io.github.himgang.ddbkfcon.coordination.ShardLedger.Init;
 import java.time.Duration;
@@ -52,7 +53,8 @@ public final class LedgerDeployment {
     /** The offset topic is null if it is not known. {@code createdMessageBytes} is the message size Connect will
      * give the data topic if it creates it, or null if that topic must exist. */
     public record Settings(String connector, String streamIncarnation, int slotCount, String dataTopic,
-                           String offsetTopic, String witnessTopic, String ledgerTopic, String createdMessageBytes) {
+                           String offsetTopic, String witnessTopic, String ledgerTopic, String createdMessageBytes,
+                           Delivery delivery) {
         public Settings {
             require(Set.of(connector, streamIncarnation).stream().noneMatch(String::isBlank), "blank identity");
             var topics = Stream.of(dataTopic, offsetTopic, witnessTopic, ledgerTopic).filter(Objects::nonNull).toList();
@@ -61,7 +63,8 @@ public final class LedgerDeployment {
 
         public Settings(String connector, String streamIncarnation, int slotCount, String dataTopic,
                         String offsetTopic, String witnessTopic, String ledgerTopic) {
-            this(connector, streamIncarnation, slotCount, dataTopic, offsetTopic, witnessTopic, ledgerTopic, null);
+            this(connector, streamIncarnation, slotCount, dataTopic, offsetTopic, witnessTopic, ledgerTopic, null,
+                    Delivery.EXACTLY_ONCE);
         }
 
         private List<String> recoveryTopics() {
@@ -150,7 +153,8 @@ public final class LedgerDeployment {
                 settings.ledgerTopic() + " must have exactly one partition");
         return new Binding(clusterId, settings.connector(), settings.streamIncarnation(), settings.slotCount(),
                 settings.offsetTopic() == null ? UNKNOWN : topics.get(settings.offsetTopic()).id(),
-                topics.get(settings.witnessTopic()).id(), topics.get(settings.ledgerTopic()).id(), settings.dataTopic());
+                topics.get(settings.witnessTopic()).id(), topics.get(settings.ledgerTopic()).id(), settings.dataTopic(),
+                settings.delivery());
     }
 
     public static void requireSize(String configured, String name) {

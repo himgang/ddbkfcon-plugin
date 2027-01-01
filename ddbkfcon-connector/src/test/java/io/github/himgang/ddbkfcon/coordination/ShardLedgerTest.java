@@ -127,6 +127,10 @@ public class ShardLedgerTest {
         assertRejected("ledger topic", () -> admit(INIT, "ledger-1", new Binding("cluster", "ddb", "stream", 2, "offsets-id", "witness-id", "x", "data")));
         assertRejected("output topic", () -> admit(INIT, "ledger-1", new Binding("cluster", "ddb", "stream", 2, "offsets-id", "witness-id", "ledger-id", "x")));
         assertRejected("blank identity", () -> new Binding("cluster", "ddb", "stream", 2, "", "witness-id", "ledger-id", "data"));
+        var repeating = new Binding("cluster", "ddb", "stream", 2, "offsets-id", "witness-id", "ledger-id", "data", Delivery.AT_LEAST_ONCE);
+        assertRejected("delivery guarantee", () -> admit(INIT, "ledger-1", repeating));
+        var other = new Init("ledger-1", repeating, T0);
+        assertEquals(ShardLedgerCodec.decodeInit(ShardLedgerCodec.encodeInit(other)), other);
         // A configuration without a ledger ID is checked for everything else.
         admit(INIT, BINDING);
         assertRejected("no init record", () -> admit(null, BINDING));

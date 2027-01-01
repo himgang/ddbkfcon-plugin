@@ -47,6 +47,17 @@ Both run `ConfiguredSource`, the startup in the [approved design](../../docs/sta
 - **Start:** Connect refuses five unsafe configurations and creates nothing. A first start at `LATEST` is killed before it delivers anything, then skips only the older change. A restart continues. With the witness topic deleted, and then the ledger topic too, the connector refuses to start and writes nothing.
 - **Rollover:** the shard rollover above, with the same crashes and ledger takeover.
 
+## At least once
+
+```sh
+CONNECT_AT_LEAST_ONCE_ONLY=1 bash scripts/test-connect-eos.sh --docker
+CONNECT_AT_LEAST_ONCE_EOS_WORKER_ONLY=1 bash scripts/test-connect-eos.sh --docker
+```
+
+`ConfiguredSource` without `exactly.once.support`, on a worker with exactly-once off (Connect's default) and then on. With it on, Connect uses transactions even if the connector does not ask for them, so changes do not repeat.
+
+Each change must be delivered at least once, and first delivered in order, with children after parents. The run kills a worker before any offset is saved, freezes and replaces one during a read and then wakes it, and crashes one while it plans a child. The connector must then refuse to read after a day offline, and refuse to start once its offsets are deleted. With exactly-once off, Connect must also refuse a connector that requires it.
+
 ## Limits
 
 - In the first two cases, source data, worker pins, ownership, freshness and retention evidence are synthetic. The supervised plugin case installs the real [supervised plugin](../../docs/supervised-aws-test.md) in a worker without a network. The rollover and frozen worker cases run that plugin's code with an in-memory stream, and check the running worker's real settings and JAR files. The frozen worker case stops a whole worker during a read, lets another finish the shard, then wakes the first. The head attestation is built from the observations it approves, so it is not evidence of a trustworthy authority.

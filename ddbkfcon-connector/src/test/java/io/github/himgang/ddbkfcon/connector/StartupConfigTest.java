@@ -14,6 +14,7 @@
 package io.github.himgang.ddbkfcon.connector;
 
 import io.github.himgang.ddbkfcon.coordination.LedgerDeployment.Settings;
+import io.github.himgang.ddbkfcon.coordination.ShardLedger.Delivery;
 import io.github.himgang.ddbkfcon.coordination.ShardLedger.InitialPosition;
 import java.lang.reflect.Modifier;
 import java.util.ArrayList;
@@ -44,7 +45,7 @@ public class StartupConfigTest {
         assertEquals(StartupConfig.problems(MINIMAL), Map.of());
         var startup = StartupConfig.parse(MINIMAL);
         assertEquals(startup.deployment(), new Settings("orders", ARN, 1, "changes", null, "orders-ddbkfcon-witness",
-                "orders-ddbkfcon-ledger", "0"));
+                "orders-ddbkfcon-ledger", "0", Delivery.EXACTLY_ONCE));
         assertEquals(startup.initialPosition(), InitialPosition.TRIM_HORIZON);
         assertEquals(startup.client(), Map.of("bootstrap.servers", "kafka:9092"));
         assertNull(startup.replication());
@@ -64,8 +65,21 @@ public class StartupConfigTest {
     }
 
     @Test
+    public void connectsOwnSettingChoosesTheGuarantee() {
+        assertEquals(StartupConfig.parse(MINIMAL).deployment().delivery(), Delivery.EXACTLY_ONCE);
+        var unset = new HashMap<>(MINIMAL);
+        unset.remove("exactly.once.support");
+        assertEquals(StartupConfig.parse(unset).deployment().delivery(), Delivery.AT_LEAST_ONCE);
+        // Transaction boundaries do not matter to recovery from saved offsets alone.
+        assertEquals(StartupConfig.parse(with(Map.of("exactly.once.support", "REQUESTED", "transaction.boundary", "interval",
+                "producer.override.max.in.flight.requests.per.connection", "5", "producer.override.enable.idempotence", "true",
+                "producer.override.acks", "-1"))).deployment().delivery(), Delivery.AT_LEAST_ONCE);
+    }
+
+    @Test
     public void everyUnsafeSettingIsNamed() {
-        for (var bad : List.of(Map.of("exactly.once.support", "requested"), Map.of("transaction.boundary", "interval"),
+        for (var bad : List.of(Map.of("exactly.once.support", "always"), Map.of("producer.override.acks", "1"),
+                Map.of("producer.override.max.in.flight.requests.per.connection", "5"), Map.of("transaction.boundary", "interval"),
                 Map.of("key.converter", "org.apache.kafka.connect.json.JsonConverter"), Map.of("transforms", "drop"),
                 Map.of("errors.tolerance", "all"), Map.of("producer.override.max.request.size", "1048576"),
                 Map.of("topic.creation.default.max.message.bytes", "1"), Map.of("tasks.max", "0"), Map.of("tasks.max", "two"),
@@ -77,7 +91,7 @@ public class StartupConfigTest {
             assertTrue(expectThrows(ConnectException.class, () -> StartupConfig.parse(with(bad))).getMessage().contains(key));
         }
         for (var key : MINIMAL.keySet()) {
-            if (key.equals("connector.class")) continue;
+            if (List.of("connector.class", "exactly.once.support").contains(key)) continue;
             var missing = new HashMap<>(MINIMAL);
             missing.remove(key);
             assertTrue(expectThrows(ConnectException.class, () -> StartupConfig.parse(missing)).getMessage().contains(key), key);
@@ -86,7 +100,7 @@ public class StartupConfigTest {
 
     @Test
     public void validationReportsProblemsPerSetting() {
-        var errors = errors(new Plugin(), with(Map.of("exactly.once.support", "requested", "initial.position", "x")));
+        var errors = errors(new Plugin(), with(Map.of("exactly.once.support", "always", "initial.position", "x")));
         assertEquals(errors.keySet(), java.util.Set.of("exactly.once.support", "initial.position"));
         assertEquals(errors(new Plugin(), MINIMAL), Map.of());
         // Connect would fail to convert a text value for its own class and list settings.

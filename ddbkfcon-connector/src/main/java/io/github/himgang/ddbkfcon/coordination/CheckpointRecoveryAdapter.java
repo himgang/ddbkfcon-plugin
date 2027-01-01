@@ -157,7 +157,7 @@ public final class CheckpointRecoveryAdapter {
         });
     }
 
-    private static Checkpoint toModel(CheckpointWireCodec.Checkpoint wire, Shard shard) {
+    static Checkpoint toModel(CheckpointWireCodec.Checkpoint wire, Shard shard) {
         Position position = switch (wire.position()) {
             case CheckpointWireCodec.Sequence sequence -> new Sequence(sequence.exact());
             case CheckpointWireCodec.EmptyPrefix ignored -> EmptyPrefix.INSTANCE;

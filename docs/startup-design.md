@@ -1,6 +1,6 @@
 # Starting the public connector
 
-**Status: approved by the owner on 1 January 2027. Build step 1 is done and only test plugins can run it. The public connector still refuses to start.**
+**Status: approved by the owner on 1 January 2027. Build steps 1 and 2 are done and only test plugins can run them. The public connector still refuses to start.**
 
 ## Decision
 
@@ -50,12 +50,14 @@ With at-least-once, a replaced worker that is still running can also write old c
 
 Recovery differs, because without transactions the saved offset can lag behind what was sent, and a witness can be saved although its data was not:
 
-| | Exactly once (built and tested) | At least once (new) |
+| | Exactly once | At least once |
 |---|---|---|
 | Resume from | Offset and witness, which must agree | The saved offset only. A newer witness is normal and proves nothing |
 | Before reading on in a shard | Wait for the batch to commit | Do not wait. Connect saves an offset only after everything before it was delivered, by default once a minute |
 | Mark a shard started or finished, and start its children | When the witness is committed | When the saved offset shows it. Children can wait about a minute longer |
-| Offset older than the ledger's mark | Halt | Log a warning and repeat the changes |
+| Saved offset moved back | Halt | Repeat the changes. The ledger does not record progress between start and end, so this is not logged |
+| Offset each record carries | The end of its batch, which commits as a whole | Its own position, because Connect can save it as soon as that record is delivered |
+| Witness | One per batch | Only at a shard's end, to carry that offset |
 | Started shard with no offset | Halt | Halt |
 | Time of the oldest unread change | In the witness | In the saved offset, so that it always matches the position |
 
@@ -114,8 +116,8 @@ Transforms and `errors.tolerance=all` stay refused, because they could drop or c
 
 ## How it would be built
 
-1. **Done, exactly-once only:** startup from configuration (`ConfiguredSource`). `exactly.once.support=requested` is refused until step 2. Covers internal topics, first-start rules, `initial.position`, and connector-level settings. See the [live tests](../tests/connect-eos/live-reader.md#started-from-configuration).
-2. At-least-once recovery, with its own crash, frozen worker and shard change tests. They must show that nothing is skipped; repeats are allowed.
+1. **Done:** startup from configuration (`ConfiguredSource`). Covers internal topics, first-start rules, `initial.position`, and connector-level settings. See the [live tests](../tests/connect-eos/live-reader.md#started-from-configuration).
+2. **Done:** at-least-once recovery (`AtLeastOnceSlot`), with its own [crash, frozen worker and shard change tests](../tests/connect-eos/live-reader.md#at-least-once). They show that nothing is skipped; repeats are allowed.
 3. Java 17, and one installable archive.
 4. Live tests on a **shared** Connect cluster with another connector running: first start, restart, each kind of partial loss, `LATEST` with a crash, both guarantees, and `required` on a cluster that does not support it.
 5. Move the supervised plugin onto the same code, so later AWS tests run what will be released.

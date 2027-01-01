@@ -18,7 +18,9 @@ import io.github.himgang.ddbkfcon.coordination.FixedSlotOwnershipValidator.Manif
 import io.github.himgang.ddbkfcon.coordination.InternalTopics;
 import io.github.himgang.ddbkfcon.coordination.LedgerDeployment;
 import io.github.himgang.ddbkfcon.coordination.ShardLedger.Binding;
+import io.github.himgang.ddbkfcon.coordination.ShardLedger.Delivery;
 import io.github.himgang.ddbkfcon.coordination.ShardLedger.Init;
+import io.github.himgang.ddbkfcon.coordination.ShardLedgerStore;
 import io.github.himgang.ddbkfcon.coordination.StoredCheckpointReader;
 import java.time.Clock;
 import java.time.Duration;
@@ -29,6 +31,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
+import java.util.function.Supplier;
 import org.apache.kafka.common.KafkaException;
 import org.apache.kafka.common.config.Config;
 import org.apache.kafka.common.config.ConfigDef;
@@ -75,9 +78,13 @@ public abstract class ConfiguredSource extends SourceConnector {
             streams = streams(deployment.streamIncarnation());
             InternalTopics.prepare(startup.client(), deployment.witnessTopic(), deployment.ledgerTopic(),
                     startup.replication(), TIMEOUT);
-            coordinator = LedgerCoordinator.open(startup.client(), deployment,
-                    () -> LedgerDeployment.openOrInitialize(startup.client(), deployment, this::firstStart, TIMEOUT),
-                    streams, context);
+            Supplier<ShardLedgerStore> takeover =
+                    () -> LedgerDeployment.openOrInitialize(startup.client(), deployment, this::firstStart, TIMEOUT);
+            coordinator = exactlyOnce(startup)
+                    ? LedgerCoordinator.open(startup.client(), deployment, takeover, streams, context)
+                    : LedgerCoordinator.open(takeover,
+                            ledger -> AtLeastOnceSlot.progress(context().offsetStorageReader(), ledger), () -> { },
+                            deployment.streamIncarnation(), streams, context);
             coordinator.start(interval(), context);
         } catch (IllegalArgumentException | KafkaException failure) {
             stop();
@@ -97,6 +104,10 @@ public abstract class ConfiguredSource extends SourceConnector {
         requireNoOffsets(context().offsetStorageReader(), stream, listed);
         LOG.info("First start of {}: no saved progress was found, so it begins at {}", binding.connector(), startup.initialPosition());
         return new Init(UUID.randomUUID().toString(), binding, now, startup.initialPosition());
+    }
+
+    private static boolean exactlyOnce(StartupConfig startup) {
+        return startup.deployment().delivery() == Delivery.EXACTLY_ONCE;
     }
 
     static void requireNoOffsets(OffsetStorageReader offsets, String stream, List<String> shards) {
@@ -161,8 +172,9 @@ public abstract class ConfiguredSource extends SourceConnector {
     public abstract static class ConfiguredTask extends SourceTask {
         private DynamoDbStreamsClient streams;
         private StoredCheckpointReader stored;
-        private SyntheticFixedSlotRuntime runtime;
-        private Manifest manifest;
+        private Poll poll;
+
+        private interface Poll { List<SourceRecord> next(); }
 
         DynamoDbStreamsClient streams(String streamArn) { return StreamsClients.create(streamArn); }
         Clock clock() { return Clock.systemUTC(); }
@@ -174,15 +186,23 @@ public abstract class ConfiguredSource extends SourceConnector {
             try {
                 var assigned = LedgerSlot.assigned(properties, slot, deployment.streamIncarnation(),
                         LedgerDeployment.read(startup.client(), deployment, TIMEOUT));
-                manifest = LedgerSlot.manifest(properties, manifestDeployment(startup), slot, deployment.slotCount(),
+                streams = streams(deployment.streamIncarnation());
+                var clock = clock();
+                var reader = new SdkFixedSlotReader(streams, deployment.dataTopic(), deployment.witnessTopic(),
+                        !exactlyOnce(startup));
+                if (!exactlyOnce(startup)) {
+                    poll = new AtLeastOnceSlot(Long.parseLong(properties.get(FixedSlotAlphaBoundary.GENERATION)), assigned,
+                            context.offsetStorageReader(), clock, reader)::poll;
+                    return;
+                }
+                var manifest = LedgerSlot.manifest(properties, manifestDeployment(startup), slot, deployment.slotCount(),
                         assigned.keySet());
                 stored = StoredCheckpointReader.open(startup.client(), deployment.witnessTopic(), assigned.keySet(),
                         context.offsetStorageReader());
-                streams = streams(deployment.streamIncarnation());
-                var clock = clock();
-                runtime = SyntheticFixedSlotRuntime.withSdk(slot, () -> { throw new ConnectException("not used"); },
+                var runtime = SyntheticFixedSlotRuntime.withSdk(slot, () -> { throw new ConnectException("not used"); },
                         new LedgerSlot(manifest, assigned, stored::observe, clock), clock,
-                        new SdkFixedSlotReader(streams, deployment.dataTopic(), deployment.witnessTopic()));
+                        reader);
+                poll = () -> SyntheticFixedSlotRuntime.checked(() -> runtime.prepare(manifest)).poll();
             } catch (IllegalArgumentException | KafkaException failure) {
                 stop();
                 throw failure instanceof ConnectException known ? known
@@ -191,7 +211,7 @@ public abstract class ConfiguredSource extends SourceConnector {
         }
 
         @Override public List<SourceRecord> poll() {
-            return SyntheticFixedSlotRuntime.checked(() -> runtime.prepare(manifest)).poll();
+            return poll.next();
         }
 
         @Override public void stop() {

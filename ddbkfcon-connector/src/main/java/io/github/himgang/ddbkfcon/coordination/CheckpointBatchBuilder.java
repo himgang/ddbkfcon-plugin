@@ -101,6 +101,31 @@ public final class CheckpointBatchBuilder {
         return result;
     }
 
+    /** For at-least-once delivery, where Connect may save any record's offset as soon as that record was delivered.
+     * Each output therefore carries its own position, never the end of the batch. Progress needs no witness, as
+     * nothing reads it; a shard's end keeps its witness, because only a record can carry that offset. */
+    public static List<SourceRecord> withOwnOffsets(List<SourceRecord> batch, List<Output> outputs, List<Instant> unreadSince,
+                                                    Checkpoint end, Instant endUnreadSince) {
+        require(batch.size() == outputs.size() + 1 && unreadSince.size() == outputs.size(), "batch does not match its outputs");
+        var result = new ArrayList<SourceRecord>(batch.size());
+        for (int i = 0; i < batch.size(); i++) {
+            var record = batch.get(i);
+            final Map<String, String> offset;
+            if (i < outputs.size()) {
+                var position = (Sequence) outputs.get(i).position();
+                offset = SavedOffset.encode(new Checkpoint(VERSION, outputs.get(i).shard(), position,
+                        "progress-" + position.exact(), end.assignmentGeneration(), Kind.PROGRESS), unreadSince.get(i));
+            } else if (end.kind() == Kind.SHARD_END) {
+                offset = SavedOffset.encode(end, endUnreadSince);
+            } else {
+                break;
+            }
+            result.add(new SourceRecord(record.sourcePartition(), offset, record.topic(), null, record.keySchema(),
+                    record.key(), record.valueSchema(), record.value()));
+        }
+        return List.copyOf(result);
+    }
+
     private static void checkTime(long start, LongSupplier clock, Limits limits) {
         long elapsed = clock.getAsLong() - start;
         require(elapsed >= 0 && elapsed <= limits.maxElapsedNanos(), "invalid or expired batch time budget");

@@ -91,7 +91,7 @@ def exercise(root, kafka, work, broker, cluster, spawn, run, exited, broker_proc
 
     worker = start_worker()
     wait(lambda: request('/', timeout=2), 'the worker')
-    for bad in ({'exactly.once.support': 'requested'}, {'value.converter': 'org.apache.kafka.connect.json.JsonConverter'},
+    for bad in ({'exactly.once.support': 'always'}, {'value.converter': 'org.apache.kafka.connect.json.JsonConverter'},
                 {'transforms': 'x', 'transforms.x.type': 'org.apache.kafka.connect.transforms.Filter'},
                 {'initial.position': 'NOW'}, {'producer.override.max.request.size': '1048576'}):
         try:

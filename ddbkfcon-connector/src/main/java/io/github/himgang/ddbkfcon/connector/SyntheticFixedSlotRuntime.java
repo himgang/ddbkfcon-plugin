@@ -117,7 +117,7 @@ final class SyntheticFixedSlotRuntime {
         private final List<Cut> cuts;
         private final long generation;
         private final Map<Shard, Instant> unreadSince;
-        private AdmittedCuts(List<Cut> cuts, long generation, Map<Shard, Instant> unreadSince) {
+        AdmittedCuts(List<Cut> cuts, long generation, Map<Shard, Instant> unreadSince) {
             this.cuts = List.copyOf(cuts);
             this.generation = generation;
             this.unreadSince = Map.copyOf(unreadSince);
