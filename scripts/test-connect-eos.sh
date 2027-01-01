@@ -48,7 +48,7 @@ esac
 [[ -z ${emulator_image:-} || $mode == --docker ]] || { echo 'Emulators need --docker' >&2; exit 2; }
 # Build the exact project JAR and dependency tree offline before isolation.
 # Maven must already have all dependencies cached; validation gates remain enabled.
-(cd "$root" && mvn -o -Duser.home="$HOME" "${maven_repo[@]}" -DskipTests package)
+(cd "$root" && mvn -o -Duser.home="$HOME" "${maven_repo[@]}" -DskipTests verify)
 # Maven resolves the runtime classpath independently of test-tree mediation.
 (cd "$root" && mvn -o -Duser.home="$HOME" "${maven_repo[@]}" -pl ddbkfcon-connector dependency:build-classpath -DincludeScope=runtime -Dmdep.outputFile=target/runtime-classpath.txt)
 outside=$(readlink /proc/self/ns/net)
@@ -93,7 +93,7 @@ if [[ $mode == --docker ]]; then
     --env CONNECT_EOS_ISOLATION=container --env "OFFSET_IT_OUTSIDE_NETNS=$outside" \
     --env CONNECT_REAL_FIXED_SLOT_ONLY --env CONNECT_REAL_FIXED_SLOT_RESTART_ONLY --env CONNECT_REAL_FIXED_SLOT_CHECKPOINT_ONLY \
     --env CONNECT_REAL_FIXED_SLOT_CRASH_ONLY --env CONNECT_REAL_FIXED_SLOT_PRECOMMIT_CRASH_ONLY \
-    --env CONNECT_LIVE_READER_ONLY --env CONNECT_LIVE_READER_PRECOMMIT_CRASH_ONLY --env CONNECT_LEDGER_ROLLOVER_ONLY --env CONNECT_LEDGER_FROZEN_WORKER_ONLY --env CONNECT_AT_LEAST_ONCE_ONLY --env CONNECT_AT_LEAST_ONCE_EOS_WORKER_ONLY --env CONNECT_CONFIGURED_START_ONLY --env CONNECT_CONFIGURED_ROLLOVER_ONLY --env CONNECT_SUPERVISED_PLUGIN_ONLY --env CONNECT_AWS_REHEARSAL_ONLY --env CONNECT_AWS_RUNNER_ONLY --env "CONNECT_EMULATOR_PORT=${emulator_port:-}" \
+    --env CONNECT_LIVE_READER_ONLY --env CONNECT_LIVE_READER_PRECOMMIT_CRASH_ONLY --env CONNECT_LEDGER_ROLLOVER_ONLY --env CONNECT_LEDGER_FROZEN_WORKER_ONLY --env CONNECT_ARCHIVE_ONLY --env CONNECT_AT_LEAST_ONCE_ONLY --env CONNECT_AT_LEAST_ONCE_EOS_WORKER_ONLY --env CONNECT_CONFIGURED_START_ONLY --env CONNECT_CONFIGURED_ROLLOVER_ONLY --env CONNECT_SUPERVISED_PLUGIN_ONLY --env CONNECT_AWS_REHEARSAL_ONLY --env CONNECT_AWS_RUNNER_ONLY --env "CONNECT_EMULATOR_PORT=${emulator_port:-}" \
     --env CONNECT_ABORT_ONLY --env CONNECT_REASSIGNMENT_ONLY --env CONNECT_FIXED_SLOT_ONLY --env CONNECT_FIXED_SLOT_CRASH_ONLY --env CONNECT_MULTI_TASK_ONLY --env CONNECT_MULTI_TASK_TRANSFER_ONLY --env CONNECT_MULTI_TASK_RESTART_ONLY \
     --entrypoint python3 "$image" "$root/scripts/test-connect-eos.py" "$root" >/dev/null
   echo "Docker container: $name"

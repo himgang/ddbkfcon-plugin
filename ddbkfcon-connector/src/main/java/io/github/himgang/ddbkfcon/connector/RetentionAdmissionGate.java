@@ -75,6 +75,6 @@ public final class RetentionAdmissionGate {
     }
 
     private static boolean positive(Duration duration) {
-        return duration != null && duration.isPositive();
+        return duration != null && duration.compareTo(Duration.ZERO) > 0;
     }
 }

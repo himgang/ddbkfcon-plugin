@@ -4,7 +4,7 @@ None of these tests contacts AWS. CI runs the first two groups on every pull req
 
 ## Build and unit tests
 
-With JDK 25, Maven and Python 3:
+With JDK 17 or later, Maven and Python 3. CI builds and tests on both 17 and 25:
 
 ```sh
 mvn clean verify
@@ -13,9 +13,21 @@ python3 -m unittest discover -s tests/connect-eos -p 'test_*.py'
 
 `mvn verify` also runs a licence check. It reads the declared licence names of compile, runtime, provided and system dependencies, including transitive ones, and fails on a name that is missing or not allowed. It is not a legal review.
 
+## The installable archive
+
+```sh
+mvn clean verify
+mvn -pl ddbkfcon-connector dependency:build-classpath -DincludeScope=runtime -Dmdep.outputFile=target/runtime-classpath.txt
+python3 scripts/build_archive.py <output directory>
+```
+
+This writes `ddbkfcon-<version>.zip`: one folder with the connector, the libraries it needs, `LICENSE`, `NOTICE` and the licence of each library. Unpack it into a directory on the worker's `plugin.path`. A library without a licence entry fails the build. **The connector still refuses to start.**
+
+The `CONNECT_ARCHIVE_ONLY` live mode installs the ZIP in a real worker that uses `plugin.discovery=service_load`, and checks that Connect lists the connector and that it refuses.
+
 ## Live Kafka tests
 
-`scripts/test-connect-eos.sh --docker` starts a real Kafka 3.9.1 broker and Connect workers in a container without a network. Each mode tests one behaviour, such as crash recovery, a frozen worker or a shard rollover.
+`scripts/test-connect-eos.sh --docker` starts a real Kafka 3.9.1 broker and Connect workers in a container without a network, on the JDK in `JAVA_HOME`. CI uses 17, and 25 for the `configured` group. Each mode tests one behaviour, such as crash recovery, a frozen worker or a shard rollover.
 
 - [Setup and the older modes](../tests/connect-eos/README.md)
 - [The reader in a live worker](../tests/connect-eos/live-reader.md)
@@ -50,8 +62,7 @@ python3 scripts/smoke-kafka.py
 docker compose logs --tail=100 # if troubleshooting
 ```
 
-The Connect container was verified to use Java 25.0.3; check the version in
-your own environment before testing a Java 25 plugin. The local smoke waits up
+The Connect container was verified to use Java 25.0.3. The local smoke waits up
 to **240 seconds per readiness stage**; initial startup has taken over 90
 seconds. Connect's `/connectors` endpoint verifies that the worker initialized
 its Kafka-backed state; `/connector-plugins` also responds. The script creates a

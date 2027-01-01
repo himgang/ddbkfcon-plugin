@@ -45,7 +45,7 @@ public final class RealFixedSlotFixtureTest {
             task.start(config);
             var records = task.poll();
             require(records.size() == 1);
-            var record = records.getFirst();
+            var record = records.get(0);
             var partition = Map.of("partition", "synthetic-fixed-slot-v1/" + shard);
             var offset = Map.of("sequence_number", "90071992547409930" + (slot + 1));
             require(record.sourcePartition().equals(partition) && record.key().equals(partition));
@@ -64,7 +64,7 @@ public final class RealFixedSlotFixtureTest {
                 .getConstructor().newInstance();
         require(production.getClass().getClassLoader() == loader);
         rejected(() -> production.start(submitted));
-        rejected(() -> plugins.newTask(production.taskClass()).start(configs.getFirst()));
+        rejected(() -> plugins.newTask(production.taskClass()).start(configs.get(0)));
         System.out.println("PASS: offline real fixed-slot fixture lifecycle and exact records");
     }
 
@@ -90,8 +90,8 @@ public final class RealFixedSlotFixtureTest {
                 task.start(config);
                 var progress = task.poll();
                 if (progress.size() != 2) throw new AssertionError("Expected output plus checkpoint witness");
-                var output = progress.getFirst();
-                var marker = progress.getLast();
+                var output = progress.get(0);
+                var marker = progress.get(progress.size() - 1);
                 require(output.topic().equals("real-fixed-slot-output"));
                 require(java.util.Arrays.equals((byte[]) output.key(), new byte[]{(byte) (tasks.size() - 1)}));
                 require(java.util.Arrays.equals((byte[]) output.value(), new byte[]{0, (byte) (127 + tasks.size())}));
@@ -129,7 +129,7 @@ public final class RealFixedSlotFixtureTest {
             for (int i = 0; i < tasks.size(); i++) {
                 var terminal = tasks.get(i).poll();
                 require(terminal.size() == 1);
-                var marker = terminal.getFirst();
+                var marker = terminal.get(0);
                 require(marker.topic().equals("real-fixed-slot-unused-witness"));
                 require(marker.sourcePartition().equals(partitions.get(i)));
                 require(!marker.sourceOffset().equals(progressOffsets.get(i)));
@@ -204,7 +204,7 @@ public final class RealFixedSlotFixtureTest {
             for (int slot = 0; slot < 2; slot++) {
                 var batch = replacements.get(slot).poll();
                 require(batch.size() == 1 && commits[slot] == 1);
-                replay.add(converted(converter, batch.getFirst()));
+                replay.add(converted(converter, batch.get(0)));
                 require(replacements.get(slot).poll().isEmpty() && commits[slot] == 2);
                 require(replacements.get(slot).poll().isEmpty() && commits[slot] == 2);
             }
@@ -253,7 +253,7 @@ public final class RealFixedSlotFixtureTest {
                     saved.put(keys.get(i), previous);
                 }
                 task.start(config);
-                var record = task.poll().getFirst();
+                var record = task.poll().get(0);
                 var value = (Map<?, ?>) record.value();
                 var instance = value.get("instance");
                 require(instance instanceof String && java.util.UUID.fromString((String) instance).toString().equals(instance));

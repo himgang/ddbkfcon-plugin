@@ -101,7 +101,7 @@ public final class CheckpointReconciler {
         }
         if (anchor instanceof Head head && valid(shard, head.latest())
                 && reads.witnessState() == State.PRESENT && reads.witnesses().size() == 1
-                && head.latest().equals(reads.witnesses().getFirst()) && reads.offsetState() == State.PRESENT
+                && head.latest().equals(reads.witnesses().get(0)) && reads.offsetState() == State.PRESENT
                 && head.latest().checkpoint().equals(reads.offset())) {
             var checkpoint = head.latest().checkpoint();
             return new Decision(checkpoint.kind() == Kind.SHARD_END ? Action.COMPLETE : Action.RESUME, checkpoint);

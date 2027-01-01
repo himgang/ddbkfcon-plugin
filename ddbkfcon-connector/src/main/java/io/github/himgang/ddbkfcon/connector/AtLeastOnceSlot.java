@@ -82,7 +82,7 @@ final class AtLeastOnceSlot {
         if (records.isEmpty()) return records;
         // The process may have been suspended between the check above and the read.
         checkAges();
-        var last = records.getLast();
+        var last = records.get(records.size() - 1);
         var shard = reading.keySet().stream().filter(known -> partition(known).equals(last.sourcePartition()))
                 .findFirst().orElseThrow();
         // What a replacement would resume from once all of this is saved.

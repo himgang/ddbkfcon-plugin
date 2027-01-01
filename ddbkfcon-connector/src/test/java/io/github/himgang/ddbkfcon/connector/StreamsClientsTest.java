@@ -47,7 +47,7 @@ public class StreamsClientsTest {
         server.createContext("/", exchange -> {
             authorizations.add(exchange.getRequestHeaders().getFirst("Authorization"));
             exchange.getRequestBody().readAllBytes();
-            var reply = replies.isEmpty() ? "stall" : replies.removeFirst();
+            var reply = replies.isEmpty() ? "stall" : replies.remove(0);
             if (reply.equals("stall")) {
                 try {
                     Thread.sleep(5_000);

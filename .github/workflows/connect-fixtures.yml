@@ -31,9 +31,10 @@ jobs:
           - group: live-reader
             modes: CONNECT_LIVE_READER_ONLY CONNECT_LIVE_READER_PRECOMMIT_CRASH_ONLY CONNECT_LEDGER_ROLLOVER_ONLY CONNECT_LEDGER_FROZEN_WORKER_ONLY CONNECT_SUPERVISED_PLUGIN_ONLY CONNECT_AWS_REHEARSAL_ONLY
           - group: configured
+            java: '25'
             modes: CONNECT_CONFIGURED_START_ONLY CONNECT_CONFIGURED_ROLLOVER_ONLY
           - group: at-least-once
-            modes: CONNECT_AT_LEAST_ONCE_ONLY CONNECT_AT_LEAST_ONCE_EOS_WORKER_ONLY
+            modes: CONNECT_ARCHIVE_ONLY CONNECT_AT_LEAST_ONCE_ONLY CONNECT_AT_LEAST_ONCE_EOS_WORKER_ONLY
           - group: emulators
             modes: EMULATOR_localstack EMULATOR_dynamodb-local AWS_TEST_TABLE AWS_TEST_RUNNER
           - group: suite-and-retention
@@ -44,7 +45,7 @@ jobs:
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: '25'
+          java-version: ${{ matrix.java || '17' }}
           cache: maven
       - uses: actions/cache@v4
         with:
@@ -59,7 +60,7 @@ jobs:
           tar -xzf "$archive" -C ~
       - name: Cache dependencies for the offline runners
         run: |
-          mvn -B -ntp -DskipTests package
+          mvn -B -ntp -DskipTests verify
           mvn -B -ntp -pl ddbkfcon-connector dependency:build-classpath -DincludeScope=runtime -Dmdep.outputFile=target/runtime-classpath.txt
           docker pull "$FIXTURE_IMAGE"
       - name: Run fixtures

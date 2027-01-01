@@ -34,8 +34,8 @@ public class MultiTaskSourceTest {
         var next = configs("v1;2;;alpha,beta", 2);
         check(next.size() == 2 && MultiTaskSource.assigned(next.get(0)).isEmpty());
         check(MultiTaskSource.assigned(next.get(1)).equals(List.of("alpha", "beta")));
-        check(MultiTaskSource.partition(MultiTaskSource.assigned(original.get(0)).getFirst())
-                .equals(MultiTaskSource.partition(MultiTaskSource.assigned(next.get(1)).getFirst())));
+        check(MultiTaskSource.partition(MultiTaskSource.assigned(original.get(0)).get(0))
+                .equals(MultiTaskSource.partition(MultiTaskSource.assigned(next.get(1)).get(0))));
         check(!MultiTaskSource.partition("alpha").equals(MultiTaskSource.partition("beta")));
         String instance = "c4206908-d151-46b7-ba4e-b0818e483bc0";
         var prefix = Map.of("version", "1", "generation", "1", "slot", "0",

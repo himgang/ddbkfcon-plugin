@@ -29,37 +29,37 @@ public final class EventJson {
     }
 
     private static void write(StringBuilder out, Object value) {
-        switch (value) {
-            case null -> out.append("null");
-            case String text -> quote(out, text);
-            case Long number -> out.append(number.longValue());
-            case Boolean bool -> out.append(bool.booleanValue());
-            case List<?> list -> {
-                out.append('[');
-                var separator = "";
-                for (var item : list) {
-                    out.append(separator);
-                    write(out, item);
-                    separator = ",";
-                }
-                out.append(']');
+        if (value == null) {
+            out.append("null");
+        } else if (value instanceof String text) {
+            quote(out, text);
+        } else if (value instanceof Long || value instanceof Boolean) {
+            out.append(value);
+        } else if (value instanceof List<?> list) {
+            out.append('[');
+            var separator = "";
+            for (var item : list) {
+                out.append(separator);
+                write(out, item);
+                separator = ",";
             }
-            case Map<?, ?> map -> {
-                out.append('{');
-                var separator = "";
-                for (var entry : map.entrySet()) {
-                    if (!(entry.getKey() instanceof String name)) {
-                        throw new IllegalArgumentException("JSON object names must be strings");
-                    }
-                    out.append(separator);
-                    quote(out, name);
-                    out.append(':');
-                    write(out, entry.getValue());
-                    separator = ",";
+            out.append(']');
+        } else if (value instanceof Map<?, ?> map) {
+            out.append('{');
+            var separator = "";
+            for (var entry : map.entrySet()) {
+                if (!(entry.getKey() instanceof String name)) {
+                    throw new IllegalArgumentException("JSON object names must be strings");
                 }
-                out.append('}');
+                out.append(separator);
+                quote(out, name);
+                out.append(':');
+                write(out, entry.getValue());
+                separator = ",";
             }
-            default -> throw new IllegalArgumentException("Unsupported event value: " + value.getClass().getName());
+            out.append('}');
+        } else {
+            throw new IllegalArgumentException("Unsupported event value: " + value.getClass().getName());
         }
     }
 

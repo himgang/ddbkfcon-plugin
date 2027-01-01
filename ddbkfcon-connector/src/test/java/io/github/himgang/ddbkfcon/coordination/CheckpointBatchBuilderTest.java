@@ -24,7 +24,7 @@ public class CheckpointBatchBuilderTest {
         for (Link link : List.of(Initial.INSTANCE, new Linked(previous))) {
             var records = build("output", "control", SHARD, "end", 3, link, true, List.of(), LIMITS, 1, () -> 2);
             assertEquals(records.size(), 1);
-            var record = records.getFirst();
+            var record = records.get(0);
             var expected = new Checkpoint(VERSION, SHARD,
                     link instanceof Initial ? EmptyPrefix.INSTANCE : previous.position(), "end", 3, Kind.SHARD_END);
             assertEquals(record.topic(), "control");
@@ -65,18 +65,19 @@ public class CheckpointBatchBuilderTest {
     @Test
     public void finalDataAndTerminalWitnessKeepPartitionStableAcrossGenerations() {
         var first = new Output(SHARD, new Sequence("opaque-z"), new byte[]{1}, new byte[]{2});
-        var progress = batch(Initial.INSTANCE, List.of(first), LIMITS, 2).getLast();
+        var batch = batch(Initial.INSTANCE, List.of(first), LIMITS, 2);
+        var progress = batch.get(batch.size() - 1);
         var prior = decodeWitness((byte[]) progress.value(), SHARD).checkpoint();
         var last = new Output(SHARD, new Sequence("opaque-a"), new byte[]{3}, new byte[]{4});
         var records = build("output", "control", SHARD, "end", 4, new Linked(prior), true,
                 List.of(last), LIMITS, 1, () -> 2);
         assertEquals(records.size(), 2);
-        assertEquals(records.getFirst().sourcePartition(), progress.sourcePartition());
-        var terminal = records.getLast();
+        assertEquals(records.get(0).sourcePartition(), progress.sourcePartition());
+        var terminal = records.get(records.size() - 1);
         assertEquals((byte[]) terminal.key(), (byte[]) progress.key());
         assertEquals(decodeWitness((byte[]) terminal.value(), SHARD),
                 new Witness(new Checkpoint(VERSION, SHARD, last.position(), "end", 4, Kind.SHARD_END), new Linked(prior)));
-        assertEquals(terminal.sourceOffset(), records.getFirst().sourceOffset());
+        assertEquals(terminal.sourceOffset(), records.get(0).sourceOffset());
         assertNotEquals(terminal.sourceOffset(), progress.sourceOffset());
     }
 
@@ -94,7 +95,7 @@ public class CheckpointBatchBuilderTest {
                 Initial.INSTANCE, false, List.of(event), new Limits(2, bytes, 10), 1, time::incrementAndGet));
         var records = batch(Initial.INSTANCE, List.of(event), new Limits(2, bytes, 10), 11);
         payload[0] = 7;
-        assertEquals((byte[]) records.getFirst().value(), new byte[]{1});
+        assertEquals((byte[]) records.get(0).value(), new byte[]{1});
     }
 
     private static List<SourceRecord> batch(Link link, List<Output> outputs, Limits limits, long now) {
@@ -129,7 +130,7 @@ public class CheckpointBatchBuilderTest {
             assertEquals((byte[]) records.get(i).key(), new byte[]{(byte) (2 * i + 1)});
             assertEquals((byte[]) records.get(i).value(), new byte[]{(byte) (2 * i + 2)});
         }
-        var marker = records.getLast();
+        var marker = records.get(records.size() - 1);
         assertEquals(marker.topic(), "control");
         assertEquals((byte[]) marker.key(), encodeKey(SHARD));
         assertEquals((byte[]) marker.value(), encodeWitness(witness));

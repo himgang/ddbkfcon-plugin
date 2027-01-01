@@ -71,7 +71,7 @@ public final class SdkFixedSlotReaderTest {
         assertEquals(original.size(), 3);
         assertEquals(original.stream().map(SourceRecord::topic).toList(), List.of("changes", "changes", "witness"));
         assertEquals(Set.copyOf(original.stream().map(SourceRecord::sourceOffset).toList()).size(), 1);
-        assertEquals(original.getFirst().sourcePartition(),
+        assertEquals(original.get(0).sourcePartition(),
                 SourcePositionCodec.encodePartition(new SourcePositionCodec.Partition(ARN, SHARD.shardId())));
 
         // Crash before commit: a replacement with no durable state replays the identical batch.
@@ -88,7 +88,7 @@ public final class SdkFixedSlotReaderTest {
         var end = Durable.commit(terminal, head.checkpoint());
         assertEquals(end.checkpoint().kind(), Kind.SHARD_END);
         assertEquals(end.checkpoint().position(), new Sequence(THIRD));
-        assertEquals(sdk.opens.getLast(), exactRequest(SECOND));
+        assertEquals(sdk.opens.get(sdk.opens.size() - 1), exactRequest(SECOND));
 
         // A finished shard stays quiet without another source request or a task failure.
         int reads = sdk.reads.size();
@@ -131,7 +131,7 @@ public final class SdkFixedSlotReaderTest {
         assertEquals(head.checkpoint().position(), new Sequence(SECOND));
         sdk.pages.add(page("next"));
         assertTrue(reader.poll(head).isEmpty());
-        assertEquals(sdk.opens.getLast(), exactRequest(SECOND));
+        assertEquals(sdk.opens.get(sdk.opens.size() - 1), exactRequest(SECOND));
     }
 
     @Test
@@ -189,7 +189,7 @@ public final class SdkFixedSlotReaderTest {
     }
 
     private static Instant unreadSince(List<SourceRecord> batch) {
-        return CheckpointWireCodec.decodeWitness((byte[]) batch.getLast().value(),
+        return CheckpointWireCodec.decodeWitness((byte[]) batch.get(batch.size() - 1).value(),
                 new CheckpointWireCodec.Shard(ARN, SHARD.shardId())).unreadSince();
     }
 
@@ -289,7 +289,7 @@ public final class SdkFixedSlotReaderTest {
         for (int outage = 0; outage < 2; outage++) {
             long end = reader.timer.now + SdkFixedSlotReader.MAX_OUTAGE_NANOS - TimeUnit.SECONDS.toNanos(10);
             while (reader.timer.now < end) {
-                if (sdk.pages.isEmpty()) sdk.pages.add(failures.getFirst());
+                if (sdk.pages.isEmpty()) sdk.pages.add(failures.get(0));
                 assertTrue(reader.poll(seed(FIRST)).isEmpty());
             }
             sdk.pages.clear();
@@ -299,7 +299,7 @@ public final class SdkFixedSlotReaderTest {
         long start = reader.timer.now;
         ConnectException exhausted = null;
         while (exhausted == null && reader.timer.now < start + 2 * SdkFixedSlotReader.MAX_OUTAGE_NANOS) {
-            if (sdk.pages.isEmpty()) sdk.pages.add(failures.getFirst());
+            if (sdk.pages.isEmpty()) sdk.pages.add(failures.get(0));
             try {
                 assertTrue(reader.poll(seed(FIRST)).isEmpty());
             } catch (ConnectException e) {
@@ -308,7 +308,7 @@ public final class SdkFixedSlotReaderTest {
         }
         assertNotNull(exhausted);
         assertTrue(reader.timer.now >= start + SdkFixedSlotReader.MAX_OUTAGE_NANOS);
-        assertEquals(exhausted.getCause(), failures.getFirst());
+        assertEquals(exhausted.getCause(), failures.get(0));
     }
 
     @Test
@@ -370,7 +370,7 @@ public final class SdkFixedSlotReaderTest {
         assertTrue(poll(reader, cut, NOW, reads, evidence).isEmpty());
         expectThrows(ConnectException.class, () -> poll(reader, cut, NOW.plusSeconds(60), reads, evidence));
         assertEquals(sdk.reads, List.of("open-1"), "expired evidence cannot use a cached iterator");
-        var first = poll(reader, cut, NOW, reads, evidence).getFirst();
+        var first = poll(reader, cut, NOW, reads, evidence).get(0);
         assertEquals(first.sourceOffset(), offset(SHARD, FIRST, "progress-" + FIRST));
         assertEquals(sdk.opens, List.of(exactRequest(FIRST).toBuilder()
                 .shardIteratorType(ShardIteratorType.AT_SEQUENCE_NUMBER).build()));
@@ -408,7 +408,7 @@ public final class SdkFixedSlotReaderTest {
     /** Only what Kafka would hold for this shard after a commit, plus the independent head attestation. */
     private record Durable(Checkpoint checkpoint, Checkpoint predecessor, Map<String, ?> offset, byte[] witness) {
         static Durable commit(List<SourceRecord> batch, Checkpoint predecessor) {
-            var marker = batch.getLast();
+            var marker = batch.get(batch.size() - 1);
             assertEquals(marker.topic(), "witness");
             var shard = new CheckpointWireCodec.Shard(ARN, SHARD.shardId());
             var wire = CheckpointWireCodec.decodeWitness((byte[]) marker.value(), shard);

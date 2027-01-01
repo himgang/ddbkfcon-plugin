@@ -265,7 +265,7 @@ public final class RealFixedSlotFixture extends SourceConnector {
 
         @Override public List<SourceRecord> poll(List<CheckpointReconciler.Checkpoint> checkpoints) {
             if (ended || ((recovery || progress != null) && !Files.exists(terminalGate))) return List.of();
-            var admitted = checkpoints.getFirst();
+            var admitted = checkpoints.get(0);
             var shard = new CheckpointWireCodec.Shard(admitted.shard().streamIncarnation(), admitted.shard().shardId());
             var limits = new CheckpointBatchBuilder.Limits(2, 4096, Duration.ofSeconds(2).toNanos());
             long started = System.nanoTime();
@@ -284,7 +284,7 @@ public final class RealFixedSlotFixture extends SourceConnector {
                 var records = CheckpointBatchBuilder.build(TOPIC, WITNESS, shard, progressBatch(slot),
                         admitted.assignmentGeneration(), new CheckpointWireCodec.Linked(predecessor), false,
                         List.of(output), limits, started);
-                progress = CheckpointWireCodec.decodeWitness((byte[]) records.getLast().value(), shard).checkpoint();
+                progress = CheckpointWireCodec.decodeWitness((byte[]) records.get(records.size() - 1).value(), shard).checkpoint();
                 return records;
             }
             var terminal = CheckpointBatchBuilder.build(TOPIC, WITNESS, shard, "fixture-end-" + slot,
@@ -307,7 +307,7 @@ public final class RealFixedSlotFixture extends SourceConnector {
         }
         @Override public List<SourceRecord> poll(List<CheckpointReconciler.Checkpoint> checkpoints) {
             if (emitted) return List.of();
-            var checkpoint = checkpoints.getFirst();
+            var checkpoint = checkpoints.get(0);
             var partition = Map.of("partition", checkpoint.shard().streamIncarnation() + "/" + checkpoint.shard().shardId());
             var position = (CheckpointReconciler.Sequence) checkpoint.position();
             String sequence = new java.math.BigInteger(position.exact())

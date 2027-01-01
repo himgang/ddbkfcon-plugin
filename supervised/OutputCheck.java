@@ -47,7 +47,7 @@ public final class OutputCheck {
 
     private OutputCheck(Path file) throws IOException {
         journal = file;
-        var header = lines().getFirst().split(" ");
+        var header = lines().get(0).split(" ");
         run = header[1];
         confirmed = new long[Integer.parseInt(header[2])];
         seen = new long[confirmed.length];
@@ -114,7 +114,7 @@ public final class OutputCheck {
         }
         if (!delays.isEmpty()) {
             delays.sort(null);
-            System.out.println("Delay from write to Kafka in ms: median " + delays.get(delays.size() / 2) + ", highest " + delays.getLast());
+            System.out.println("Delay from write to Kafka in ms: median " + delays.get(delays.size() / 2) + ", highest " + delays.get(delays.size() - 1));
             System.out.println("Creation time minus the writer's clock in ms: " + earliest + " to " + latest);
         }
         if (other > 0) System.out.println("Ignored " + other + " events of other runs");

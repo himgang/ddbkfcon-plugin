@@ -63,11 +63,11 @@ public class FixedSlotAlphaBoundaryTest {
             assertEquals(configs.get(i).get("alpha.generation"), "3");
             task.checkFixedSlotTaskConfig(i, props(configs.get(i)), PUBLISHED);
         }
-        assertThrows(UnsupportedOperationException.class, () -> configs.removeFirst());
-        assertThrows(UnsupportedOperationException.class, () -> configs.getFirst().clear());
+        assertThrows(UnsupportedOperationException.class, () -> configs.remove(0));
+        assertThrows(UnsupportedOperationException.class, () -> configs.get(0).clear());
         assertThrows(ConnectException.class, () -> connector.start(CONNECTOR));
         assertThrows(ConnectException.class, () -> connector.taskConfigs(2));
-        assertThrows(ConnectException.class, () -> task.start(configs.getFirst()));
+        assertThrows(ConnectException.class, () -> task.start(configs.get(0)));
         assertThrows(ConnectException.class, task::poll);
     }
 
@@ -119,7 +119,7 @@ public class FixedSlotAlphaBoundaryTest {
 
     @Test
     public void taskPayloadCannotAuthorizeTamperingOrChooseItsSlot() {
-        var config = publish(2, AUTHORIZED).getFirst();
+        var config = publish(2, AUTHORIZED).get(0);
         assertThrows(IllegalArgumentException.class, () -> task.checkFixedSlotTaskConfig(1, props(config), PUBLISHED));
         assertThrows(IllegalArgumentException.class, () -> task.checkFixedSlotTaskConfig(-1, props(config), PUBLISHED));
         for (var key : List.of("alpha.profile", "alpha.slot", "alpha.generation", "assigned.shards", "topic")) {

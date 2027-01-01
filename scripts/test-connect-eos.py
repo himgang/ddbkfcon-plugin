@@ -204,6 +204,10 @@ auto.create.topics.enable=false
             from connect_eos_configured_start import exercise
             exercise(root, kafka, work, broker, cluster, spawn, run, exited, child)
             raise SystemExit(0)
+        if os.environ.get('CONNECT_ARCHIVE_ONLY') == '1':
+            from connect_eos_archive import exercise
+            exercise(root, kafka, work, broker, cluster, spawn, run, exited, child)
+            raise SystemExit(0)
         for mode, exactly_once in (('CONNECT_AT_LEAST_ONCE_ONLY', False), ('CONNECT_AT_LEAST_ONCE_EOS_WORKER_ONLY', True)):
             if os.environ.get(mode) == '1':
                 from connect_eos_at_least_once import exercise

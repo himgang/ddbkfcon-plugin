@@ -156,7 +156,7 @@ public class MultiTaskSource extends SourceConnector {
                 arrive("2-1", "2:alpha:" + instance + ":" + parent.get("instance") + ":" + sibling.get("instance"));
                 return;
             }
-            shard = shards.getFirst();
+            shard = shards.get(0);
             var prefix = context.offsetStorageReader().offset(partition(shard));
             arrivalEvidence = "1:" + shard + ":" + instance;
             if (Files.exists(barrier.resolve("restart"))) {

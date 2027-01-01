@@ -163,7 +163,7 @@ public final class StreamCheck {
             for (var shard : before.keySet()) if (!now.containsKey(shard)) System.out.println(Instant.now() + " gone " + shard);
             before = now;
             if (System.nanoTime() + Duration.ofMinutes(1).toNanos() > end) return;
-            Thread.sleep(Duration.ofMinutes(1));
+            Thread.sleep(Duration.ofMinutes(1).toMillis());
         }
     }
 

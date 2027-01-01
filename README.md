@@ -49,11 +49,13 @@ That table only ever had one open shard at a time, and Kafka had a single broker
 
 ## Build
 
-You need JDK 25, Maven and Python 3. Kafka Connect 3.9.1 is the only version the connector has run on.
+You need JDK 17 or later, Maven and Python 3. Kafka Connect 3.9.1 is the only version the connector has run on.
 
 ```sh
 mvn clean verify
 ```
+
+[Packing it for a Connect worker](docs/testing.md#the-installable-archive) gives one ZIP with its libraries and licences. The connector in it still refuses to start.
 
 This needs no AWS account. [Testing](docs/testing.md) covers the tests that use a real Kafka broker and the DynamoDB emulators.
 

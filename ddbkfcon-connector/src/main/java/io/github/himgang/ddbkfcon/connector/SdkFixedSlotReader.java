@@ -215,7 +215,7 @@ final class SdkFixedSlotReader {
             if (page.records().isEmpty()) {
                 if (page.nextIterator() == null) throw missingHistory(null);
             } else {
-                var data = page.records().getFirst().dynamodb();
+                var data = page.records().get(0).dynamodb();
                 if (data == null || !baseline.inclusiveSequence().equals(data.sequenceNumber())) {
                     throw missingHistory(null);
                 }
@@ -296,7 +296,7 @@ final class SdkFixedSlotReader {
 
     private void pause(long nanos) {
         try {
-            timer.sleep(Math.clamp(nanos, TimeUnit.MILLISECONDS.toNanos(1), MAX_SLEEP_NANOS));
+            timer.sleep(Math.min(Math.max(nanos, TimeUnit.MILLISECONDS.toNanos(1)), MAX_SLEEP_NANOS));
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
         }

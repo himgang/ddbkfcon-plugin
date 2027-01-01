@@ -71,7 +71,7 @@ public final class TestWriter {
             for (; written < total && System.nanoTime() < end; written++) {
                 long due = start + written * 1_000_000_000L / rate;
                 long wait = due - System.nanoTime();
-                if (wait > 0) Thread.sleep(Duration.ofNanos(wait));
+                if (wait > 0) Thread.sleep(Duration.ofNanos(wait).toMillis());
                 int key = (int) (written % keys);
                 write(client, table, run, key, changes[key] + 1);
                 changes[key]++;

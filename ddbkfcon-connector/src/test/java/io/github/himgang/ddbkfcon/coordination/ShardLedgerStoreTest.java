@@ -65,7 +65,7 @@ public class ShardLedgerStoreTest {
     public void initWritesOnceAndOnlyToANeverUsedTopic() {
         ShardLedgerStore.initialize(producer, committed, uncommitted, TOPIC, INIT, SHORT);
         assertEquals(producer.history().size(), 1);
-        assertEquals(ShardLedgerCodec.decodeInit(producer.history().getFirst().value()), INIT);
+        assertEquals(ShardLedgerCodec.decodeInit(producer.history().get(0).value()), INIT);
         // Even an aborted record means the topic was used.
         uncommitted.updateEndOffsets(Map.of(P0, 1L));
         var second = new MockProducer<>(true, new ByteArraySerializer(), new ByteArraySerializer());
@@ -81,7 +81,7 @@ public class ShardLedgerStoreTest {
             assertEquals(store.init(), INIT);
             assertEquals(store.entries(), Map.of());
         }
-        assertEquals(ShardLedgerCodec.decodeInit(producer.history().getFirst().value()), INIT);
+        assertEquals(ShardLedgerCodec.decodeInit(producer.history().get(0).value()), INIT);
 
         setUp();
         append(INIT);
