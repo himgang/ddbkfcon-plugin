@@ -14,7 +14,7 @@ Sign off every commit in a series; an existing commit can be amended with `git c
 
 ## Provenance and licensing
 
-Contributions are under the [Apache License 2.0](LICENSE), subject to its terms. Write original project code; do not copy AWS code into this repository. Refer to upstream APIs and documentation rather than copying implementation. Review licenses and required attribution before adding dependencies or distributing their artifacts; update NOTICE when appropriate. Do not change the placeholder Maven group ID without owner approval.
+Contributions are under the [Apache License 2.0](LICENSE), subject to its terms. Write original project code; do not copy AWS code into this repository. Refer to upstream APIs and documentation rather than copying implementation. Review licenses and required attribution before adding dependencies or distributing their artifacts; update NOTICE when appropriate. Do not change the Maven group ID or the package name without owner approval.
 
 ## Review
 

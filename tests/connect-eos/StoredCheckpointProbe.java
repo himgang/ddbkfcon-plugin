@@ -1,5 +1,8 @@
-package org.example.ddbkfcon.coordination;
+package io.github.himgang.ddbkfcon.coordination;
 
+import io.github.himgang.ddbkfcon.coordination.CheckpointReconciler.Shard;
+import io.github.himgang.ddbkfcon.coordination.CheckpointRecoveryAdapter.NonValue;
+import io.github.himgang.ddbkfcon.coordination.CheckpointWireCodec.*;
 import java.time.Duration;
 import java.util.Collection;
 import java.util.List;
@@ -12,9 +15,6 @@ import org.apache.kafka.common.TopicPartition;
 import org.apache.kafka.common.serialization.ByteArrayDeserializer;
 import org.apache.kafka.common.serialization.ByteArraySerializer;
 import org.apache.kafka.connect.storage.OffsetStorageReader;
-import org.example.ddbkfcon.coordination.CheckpointReconciler.Shard;
-import org.example.ddbkfcon.coordination.CheckpointRecoveryAdapter.NonValue;
-import org.example.ddbkfcon.coordination.CheckpointWireCodec.*;
 
 /** Disposable-broker check that a real open transaction cannot make a committed witness look absent. */
 public final class StoredCheckpointProbe {
@@ -25,8 +25,8 @@ public final class StoredCheckpointProbe {
     private static final class Offsets implements OffsetStorageReader {
         private Map<String, ?> stored;
         @Override @SuppressWarnings("unchecked") public <T> Map<String, Object> offset(Map<String, T> partition) {
-            return partition.get("partition").equals(org.example.ddbkfcon.connector.SourcePositionCodec.encodePartition(
-                    new org.example.ddbkfcon.connector.SourcePositionCodec.Partition("stream", "hidden")).get("partition"))
+            return partition.get("partition").equals(io.github.himgang.ddbkfcon.connector.SourcePositionCodec.encodePartition(
+                    new io.github.himgang.ddbkfcon.connector.SourcePositionCodec.Partition("stream", "hidden")).get("partition"))
                     ? (Map<String, Object>) stored : null;
         }
         @Override public <T> Map<Map<String, T>, Map<String, Object>> offsets(Collection<Map<String, T>> partitions) {

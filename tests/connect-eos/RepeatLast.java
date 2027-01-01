@@ -1,4 +1,4 @@
-package org.example.ddbkfcon.connector;
+package io.github.himgang.ddbkfcon.connector;
 
 import java.time.Duration;
 import java.util.List;

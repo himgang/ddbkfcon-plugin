@@ -110,7 +110,7 @@ class Runner:
 
     def java(self, tool, *args):
         return ['java', '-cp', f'{self.kafka}/libs/*:{self.dir}/plugins/{NAME}/*',
-                f'org.example.ddbkfcon.connector.{tool}', *map(str, args)]
+                f'io.github.himgang.ddbkfcon.connector.{tool}', *map(str, args)]
 
     def tool(self, name, *args, timeout=900):
         done = subprocess.run(self.java(name, *args), env=self.env('reader'), capture_output=True, text=True,

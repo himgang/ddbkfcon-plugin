@@ -4,7 +4,7 @@ ddbkfcon-plugin: a Kafka Connect source connector for Amazon DynamoDB Streams.
 
 ## Status
 
-**Not usable yet.** The public connector deliberately refuses to start, and nothing has been released. A separate test plugin built from the same code passed a [three-day test against DynamoDB Streams](docs/aws-test-results.md) on one small table. The [release plan](docs/release-plan.md) lists what is missing. There is no supported connector configuration, deployment artifact, snapshot, or sink. The Maven `groupId` is a placeholder pending the owner's approval; do not treat it as a published coordinate.
+**Not usable yet.** The public connector deliberately refuses to start, and nothing has been released. A separate test plugin built from the same code passed a [three-day test against DynamoDB Streams](docs/aws-test-results.md) on one small table. The [release plan](docs/release-plan.md) lists what is missing. There is no supported connector configuration, deployment artifact, snapshot, or sink. The Maven group ID is `io.github.himgang`, but nothing has been published under it.
 
 Building requires JDK 25, Maven, and Python 3. The project targets Java 25; compatibility with Kafka Connect workers or particular dependencies has not been established.
 

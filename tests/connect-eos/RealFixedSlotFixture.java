@@ -1,13 +1,20 @@
-package org.example.ddbkfcon.connector;
+package io.github.himgang.ddbkfcon.connector;
 
+import io.github.himgang.ddbkfcon.coordination.CheckpointBatchBuilder;
+import io.github.himgang.ddbkfcon.coordination.CheckpointReconciler;
+import io.github.himgang.ddbkfcon.coordination.CheckpointRecoveryAdapter;
+import io.github.himgang.ddbkfcon.coordination.CheckpointWireCodec;
+import io.github.himgang.ddbkfcon.coordination.FixedSlotOwnershipValidator.*;
+import io.github.himgang.ddbkfcon.coordination.SealedAlphaProfileValidator;
+import io.github.himgang.ddbkfcon.coordination.SealedAlphaProfileValidator.*;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneOffset;
-import java.util.EnumSet;
 import java.util.Base64;
+import java.util.EnumSet;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -20,13 +27,6 @@ import org.apache.kafka.connect.source.ExactlyOnceSupport;
 import org.apache.kafka.connect.source.SourceConnector;
 import org.apache.kafka.connect.source.SourceRecord;
 import org.apache.kafka.connect.source.SourceTask;
-import org.example.ddbkfcon.coordination.CheckpointBatchBuilder;
-import org.example.ddbkfcon.coordination.CheckpointReconciler;
-import org.example.ddbkfcon.coordination.CheckpointRecoveryAdapter;
-import org.example.ddbkfcon.coordination.CheckpointWireCodec;
-import org.example.ddbkfcon.coordination.FixedSlotOwnershipValidator.*;
-import org.example.ddbkfcon.coordination.SealedAlphaProfileValidator;
-import org.example.ddbkfcon.coordination.SealedAlphaProfileValidator.*;
 
 /** Synthetic, single-worker fixture only. Compile beside the production JAR in one plugin loader. */
 public final class RealFixedSlotFixture extends SourceConnector {

@@ -11,8 +11,18 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
-package org.example.ddbkfcon.connector;
+package io.github.himgang.ddbkfcon.connector;
 
+import io.github.himgang.ddbkfcon.coordination.FixedSlotOwnershipValidator.Deployment;
+import io.github.himgang.ddbkfcon.coordination.FixedSlotOwnershipValidator.Manifest;
+import io.github.himgang.ddbkfcon.coordination.FixedSlotOwnershipValidator.PublishedHead;
+import io.github.himgang.ddbkfcon.coordination.LedgerDeployment;
+import io.github.himgang.ddbkfcon.coordination.LedgerInit;
+import io.github.himgang.ddbkfcon.coordination.SealedAlphaProfileValidator;
+import io.github.himgang.ddbkfcon.coordination.SealedAlphaProfileValidator.Ledger;
+import io.github.himgang.ddbkfcon.coordination.SealedAlphaProfileValidator.Pins;
+import io.github.himgang.ddbkfcon.coordination.SealedAlphaProfileValidator.VerifiedFresh;
+import io.github.himgang.ddbkfcon.coordination.StoredCheckpointReader;
 import java.io.IOException;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Proxy;
@@ -37,16 +47,6 @@ import org.apache.kafka.connect.source.ExactlyOnceSupport;
 import org.apache.kafka.connect.source.SourceConnector;
 import org.apache.kafka.connect.source.SourceRecord;
 import org.apache.kafka.connect.source.SourceTask;
-import org.example.ddbkfcon.coordination.FixedSlotOwnershipValidator.Deployment;
-import org.example.ddbkfcon.coordination.FixedSlotOwnershipValidator.Manifest;
-import org.example.ddbkfcon.coordination.FixedSlotOwnershipValidator.PublishedHead;
-import org.example.ddbkfcon.coordination.LedgerDeployment;
-import org.example.ddbkfcon.coordination.LedgerInit;
-import org.example.ddbkfcon.coordination.SealedAlphaProfileValidator;
-import org.example.ddbkfcon.coordination.SealedAlphaProfileValidator.Ledger;
-import org.example.ddbkfcon.coordination.SealedAlphaProfileValidator.Pins;
-import org.example.ddbkfcon.coordination.SealedAlphaProfileValidator.VerifiedFresh;
-import org.example.ddbkfcon.coordination.StoredCheckpointReader;
 import software.amazon.awssdk.services.dynamodb.streams.DynamoDbStreamsClient;
 
 /** The complete connector for a supervised test against a disposable table. It is built separately and is
