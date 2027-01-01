@@ -22,7 +22,7 @@ TOPIC = NAME + '-output'
 WITNESS = NAME + '-unused-witness'  # Preserve the existing fixed-slot configuration.
 OFFSETS = NAME + '-offsets'
 STREAM = 'synthetic-fixed-slot-v1'
-CONNECTOR = 'org.example.ddbkfcon.connector.RealFixedSlotFixture'
+CONNECTOR = 'io.github.himgang.ddbkfcon.connector.RealFixedSlotFixture'
 CONFIG = {'name': NAME, 'connector.class': CONNECTOR, 'tasks.max': '2', 'transforms': '',
           'errors.tolerance': 'none', 'exactly.once.support': 'required', 'transaction.boundary': 'poll',
           'stream.arn': STREAM, 'topic': TOPIC, 'witness.topic': WITNESS}

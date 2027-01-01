@@ -8,18 +8,17 @@ There are two separate goals. **The owner decided on 1 January 2027 to make this
 
 The connector still refuses to start, and the README says so. Still to do:
 
-| | Work | Needs a decision |
-|---|---|---|
-| 1 | Replace the placeholder `org.example` group ID and package name | Yes: a name you control, such as `io.github.<account>` |
-| 2 | Rewrite the README and remove or mark outdated documents | |
-| 3 | Remove paths of one machine from `AGENTS.md` and the test documents | |
-| 4 | Add a security policy | |
+| | Work |
+|---|---|
+| 1 | Rewrite the README and remove or mark outdated documents |
+| 2 | Remove paths of one machine from `AGENTS.md` and the test documents |
+| 3 | Add a security policy |
 
 ## Goal 2: a first version that people can run
 
 | | Work | Why |
 |---|---|---|
-| 1 | Keep a task retrying as long as the coordinator, 15 minutes | Found by the AWS test |
+| 1 | Done: keep a task retrying as long as the coordinator, 15 minutes | Found by the AWS test |
 | 2 | A safe way to start the public connector | It refuses today. The supervised plugin needs an approval file made for each test. The ledger, the pinned IDs and the fingerprint already exist; what an operator must confirm is undecided |
 | 3 | A second AWS test with several open shards | The first never had two at once. It needs more write capacity than the free tier, so it has a cost to estimate first |
 | 4 | Measure task restarts with many shards, and prune finished shards from the ledger | Both grow with the table |
@@ -33,11 +32,9 @@ The connector still refuses to start, and the README says so. Still to do:
 
 ## Recommended order
 
-1. Goal 2, item 1, because it is small and the AWS test showed it matters.
-2. The rest of goal 1.
-3. The rest of goal 2, in the order listed. Item 2 starts with a short design for the owner to approve.
+1. The rest of goal 1.
+2. The rest of goal 2, in the order listed. Item 2 starts with a short design for the owner to approve.
 
-## Questions for the owner
+## Question for the owner
 
-1. Which group ID and package name?
-2. Who could do the independent review?
+Who could do the independent review?

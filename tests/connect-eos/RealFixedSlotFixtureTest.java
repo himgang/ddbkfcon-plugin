@@ -1,4 +1,4 @@
-package org.example.ddbkfcon.connector;
+package io.github.himgang.ddbkfcon.connector;
 
 import java.util.HashMap;
 import java.util.List;
@@ -14,7 +14,7 @@ import org.apache.kafka.connect.source.SourceTask;
 public final class RealFixedSlotFixtureTest {
     public static void main(String[] args) throws Exception {
         var plugins = new Plugins(Map.of("plugin.path", args[0], "plugin.discovery", "service_load"));
-        String fixtureClass = "org.example.ddbkfcon.connector.RealFixedSlotFixture";
+        String fixtureClass = "io.github.himgang.ddbkfcon.connector.RealFixedSlotFixture";
         var fixture = (SourceConnector) plugins.newConnector(fixtureClass);
         var loader = fixture.getClass().getClassLoader();
         require(loader != RealFixedSlotFixtureTest.class.getClassLoader());
@@ -60,7 +60,7 @@ public final class RealFixedSlotFixtureTest {
         restart(plugins, fixture, configs);
         fixture.stop();
         rejected(() -> fixture.taskConfigs(2));
-        var production = (SourceConnector) loader.loadClass("org.example.ddbkfcon.connector.DdbSourceConnector")
+        var production = (SourceConnector) loader.loadClass("io.github.himgang.ddbkfcon.connector.DdbSourceConnector")
                 .getConstructor().newInstance();
         require(production.getClass().getClassLoader() == loader);
         rejected(() -> production.start(submitted));

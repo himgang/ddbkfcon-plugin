@@ -13,7 +13,7 @@ from zipfile import ZipFile
 
 from connect_eos_dependencies import fixture_jars
 
-CLASS = 'org.example.ddbkfcon.connector.SupervisedSource'
+CLASS = 'io.github.himgang.ddbkfcon.connector.SupervisedSource'
 
 
 def build(root, kafka, plugin, *, name=CLASS, sources=(), jar='supervised.jar', link=False, run=subprocess.check_call):

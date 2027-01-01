@@ -69,7 +69,7 @@ def exercise(root, kafka, work, broker, cluster, spawn, run, exited, broker_proc
     command = ['java', '-cp', f'{kafka}/libs/*:{plugins / NAME}/*']
 
     def tool(name, *args):
-        done = subprocess.run([*command, f'org.example.ddbkfcon.connector.{name}', *map(str, args)], env=env,
+        done = subprocess.run([*command, f'io.github.himgang.ddbkfcon.connector.{name}', *map(str, args)], env=env,
                               capture_output=True, text=True, timeout=90)
         return done.returncode, done.stdout + done.stderr
 
@@ -108,7 +108,7 @@ def exercise(root, kafka, work, broker, cluster, spawn, run, exited, broker_proc
     journal = work / 'journal'
     writer_log = work / 'writer.log'
     with writer_log.open('w') as output:
-        writer = subprocess.Popen([*command, 'org.example.ddbkfcon.connector.TestWriter', stream, str(journal), '6', '15', '45'],
+        writer = subprocess.Popen([*command, 'io.github.himgang.ddbkfcon.connector.TestWriter', stream, str(journal), '6', '15', '45'],
                                   env=env, stdout=output, stderr=subprocess.STDOUT)
     wait(lambda: journal.exists() and len(journal.read_text().splitlines()) > 150, 'the first writes')
     children = table.split(table.roots[0]) if table else []
@@ -161,7 +161,7 @@ def exercise(root, kafka, work, broker, cluster, spawn, run, exited, broker_proc
         expect(1, tool('StreamCheck', STREAM, 'read'), 'FAILED: changes of')
         records.insert(middle + 1, dropped)
         expect(1, tool('StreamCheck', STREAM, 'read'), 'FAILED: sequence numbers do not increase')
-    run(['timeout', '-k', '5s', '60s', *command, 'org.example.ddbkfcon.connector.RepeatLast', bootstrap, TOPIC])
+    run(['timeout', '-k', '5s', '60s', *command, 'io.github.himgang.ddbkfcon.connector.RepeatLast', bootstrap, TOPIC])
     expect(1, output_check(), 'FAILED: duplicated or reordered')
     if table:
         print('PASS: the AWS test plan ran offline: every change reached Kafka once and in order through a split and a '

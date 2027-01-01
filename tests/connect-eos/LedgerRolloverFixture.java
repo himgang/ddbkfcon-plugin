@@ -1,5 +1,11 @@
-package org.example.ddbkfcon.connector;
+package io.github.himgang.ddbkfcon.connector;
 
+import io.github.himgang.ddbkfcon.coordination.FixedSlotOwnershipValidator.*;
+import io.github.himgang.ddbkfcon.coordination.LedgerDeployment;
+import io.github.himgang.ddbkfcon.coordination.SealedAlphaProfileValidator;
+import io.github.himgang.ddbkfcon.coordination.SealedAlphaProfileValidator.*;
+import io.github.himgang.ddbkfcon.coordination.ShardLedger.Entry;
+import io.github.himgang.ddbkfcon.coordination.StoredCheckpointReader;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -24,12 +30,6 @@ import org.apache.kafka.connect.source.ExactlyOnceSupport;
 import org.apache.kafka.connect.source.SourceConnector;
 import org.apache.kafka.connect.source.SourceRecord;
 import org.apache.kafka.connect.source.SourceTask;
-import org.example.ddbkfcon.coordination.FixedSlotOwnershipValidator.*;
-import org.example.ddbkfcon.coordination.LedgerDeployment;
-import org.example.ddbkfcon.coordination.SealedAlphaProfileValidator;
-import org.example.ddbkfcon.coordination.SealedAlphaProfileValidator.*;
-import org.example.ddbkfcon.coordination.ShardLedger.Entry;
-import org.example.ddbkfcon.coordination.StoredCheckpointReader;
 import software.amazon.awssdk.services.dynamodb.model.*;
 import software.amazon.awssdk.services.dynamodb.model.Record;
 import software.amazon.awssdk.services.dynamodb.streams.DynamoDbStreamsClient;
@@ -184,7 +184,7 @@ public final class LedgerRolloverFixture extends SupervisedSource {
     /** Runner helper: "read" prints the ledger without disturbing its writer; "take" fences that writer. */
     public static final class Tool {
         public static void main(String[] args) {
-            Map<org.example.ddbkfcon.coordination.CheckpointWireCodec.Shard, Entry> entries;
+            Map<io.github.himgang.ddbkfcon.coordination.CheckpointWireCodec.Shard, Entry> entries;
             if (args[2].equals("take")) {
                 try (var store = LedgerDeployment.open(client(args[0]), SETTINGS, args[1], TIMEOUT)) {
                     entries = store.entries();

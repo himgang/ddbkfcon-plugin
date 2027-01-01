@@ -16,7 +16,7 @@ from free_port import free_port
 
 NAME = 'ledger-rollover'
 TOPIC, WITNESS, OFFSETS, LEDGER = (f'{NAME}-{kind}' for kind in ('output', 'witness', 'offsets', 'ledger'))
-CLASS = 'org.example.ddbkfcon.connector.LedgerRolloverFixture'
+CLASS = 'io.github.himgang.ddbkfcon.connector.LedgerRolloverFixture'
 CONFIG = {'name': NAME, 'connector.class': CLASS, 'tasks.max': '2', 'transforms': '', 'errors.tolerance': 'none',
           'exactly.once.support': 'required', 'transaction.boundary': 'poll', 'stream.arn': STREAM,
           'topic': TOPIC, 'witness.topic': WITNESS, 'ledger.topic': LEDGER}
@@ -113,7 +113,7 @@ topic.creation.enable=false
     def java(main, *args):
         output = work / 'java.out'
         with output.open('w') as stream:
-            run(['timeout', '-k', '5s', '60s', 'java', '-cp', classpath, 'org.example.ddbkfcon.' + main, *args],
+            run(['timeout', '-k', '5s', '60s', 'java', '-cp', classpath, 'io.github.himgang.ddbkfcon.' + main, *args],
                 stdout=stream)
         return output.read_text().splitlines()
 
@@ -124,7 +124,7 @@ topic.creation.enable=false
     fingerprint_file = work / 'fingerprint.out'
     with fingerprint_file.open('w') as stream:
         run(['timeout', '-k', '5s', '60s', 'env', f'CLASSPATH={plugins / NAME}/*', kafka + '/bin/kafka-run-class.sh',
-             'org.example.ddbkfcon.connector.RunningWorker', str(plugins / NAME)], stdout=stream)
+             'io.github.himgang.ddbkfcon.connector.RunningWorker', str(plugins / NAME)], stdout=stream)
     fingerprint = fingerprint_file.read_text().strip().removeprefix('worker.fingerprint=')
     approved = {**config, 'ledger.id': ledger_id, 'worker.fingerprint': fingerprint}
     approval = plugins / NAME / 'supervised.properties'

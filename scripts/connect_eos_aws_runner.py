@@ -64,7 +64,7 @@ import aws_test_run as runner
 original = runner.Runner.complete
 def complete(self, step):
     original(self, step)
-    subprocess.check_call(['java', '-cp', '{kafka}/libs/*:{work}/classes', 'org.example.ddbkfcon.connector.RepeatLast',
+    subprocess.check_call(['java', '-cp', '{kafka}/libs/*:{work}/classes', 'io.github.himgang.ddbkfcon.connector.RepeatLast',
                            self.state['bootstrap'], {TOPIC!r}])
     original(self, step)
 runner.Runner.complete = complete

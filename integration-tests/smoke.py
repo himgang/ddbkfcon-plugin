@@ -14,7 +14,7 @@ import urllib.request
 import uuid
 
 ROOT = Path(__file__).resolve().parent.parent
-CLASS = 'org.example.ddbkfcon.connector.DdbSourceConnector'
+CLASS = 'io.github.himgang.ddbkfcon.connector.DdbSourceConnector'
 NAME = 'fail-closed-check'
 TIMEOUT = int(os.environ.get('SMOKE_TIMEOUT', '180'))
 

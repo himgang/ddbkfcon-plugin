@@ -1,6 +1,10 @@
 /* Copyright 2026 The ddbkfcon contributors. Licensed under the Apache License, Version 2.0. */
 package fixture;
 
+import io.github.himgang.ddbkfcon.ConnectSourceRecordFactory;
+import io.github.himgang.ddbkfcon.connector.ShardIteratorRequestFactory;
+import io.github.himgang.ddbkfcon.connector.SourcePositionCodec;
+import io.github.himgang.ddbkfcon.connector.StreamsPageDecoder;
 import java.net.URI;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -15,10 +19,6 @@ import org.apache.kafka.connect.source.ExactlyOnceSupport;
 import org.apache.kafka.connect.source.SourceConnector;
 import org.apache.kafka.connect.source.SourceRecord;
 import org.apache.kafka.connect.source.SourceTask;
-import org.example.ddbkfcon.ConnectSourceRecordFactory;
-import org.example.ddbkfcon.connector.ShardIteratorRequestFactory;
-import org.example.ddbkfcon.connector.SourcePositionCodec;
-import org.example.ddbkfcon.connector.StreamsPageDecoder;
 import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
 import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
 import software.amazon.awssdk.http.apache5.Apache5HttpClient;

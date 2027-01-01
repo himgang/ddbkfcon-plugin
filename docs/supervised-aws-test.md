@@ -25,7 +25,7 @@ These guard against mistakes, not against someone who controls the worker host.
 
 2. Create the topics. Data topic: `max.message.bytes=8388608`. Witness topic: one partition, `retention.ms=-1`, `retention.bytes=-1`. Offsets and ledger topics: compacted, and one partition for the ledger. Set `unclean.leader.election.enable=false`.
 3. Write the worker file. It needs `exactly.once.source.support=enabled`, `producer.max.request.size=8388608`, an empty `config.providers`, and `ByteArrayConverter` for keys and values.
-4. Write the connector file: `name`, `connector.class=org.example.ddbkfcon.connector.SupervisedSource`, `tasks.max` (at least 2), an empty `transforms`, `errors.tolerance=none`, `exactly.once.support=required`, `transaction.boundary=poll`, `stream.arn`, `topic`, `witness.topic` and `ledger.topic`.
+4. Write the connector file: `name`, `connector.class=io.github.himgang.ddbkfcon.connector.SupervisedSource`, `tasks.max` (at least 2), an empty `transforms`, `errors.tolerance=none`, `exactly.once.support=required`, `transaction.boundary=poll`, `stream.arn`, `topic`, `witness.topic` and `ledger.topic`.
 5. Run `LedgerInit` and `RunningWorker` as described in the [shard ledger](shard-ledger.md#init-record). Add `ledger.id` and `worker.fingerprint` to the connector file.
 6. Copy the connector file to `<plugin directory>/supervised.properties` and add `kafka.cluster.id`. **This is the approval.**
 7. Start the worker with `connect-distributed.sh <worker file>` and no other argument, then submit the connector config.
@@ -34,7 +34,7 @@ These guard against mistakes, not against someone who controls the worker host.
 
 ## Test tools
 
-They are built into the plugin directory with the plugin, and also refuse tables without the `ddbkfcon-test-` prefix. Run each with `java -cp "$KAFKA_HOME/libs/*:<plugin directory>/*" org.example.ddbkfcon.connector.<tool>`.
+They are built into the plugin directory with the plugin, and also refuse tables without the `ddbkfcon-test-` prefix. Run each with `java -cp "$KAFKA_HOME/libs/*:<plugin directory>/*" io.github.himgang.ddbkfcon.connector.<tool>`.
 
 | Tool | Use |
 |---|---|

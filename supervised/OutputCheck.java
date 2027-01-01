@@ -11,10 +11,11 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
-package org.example.ddbkfcon.connector;
+package io.github.himgang.ddbkfcon.connector;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import io.github.himgang.ddbkfcon.coordination.LedgerInit;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -27,7 +28,6 @@ import java.util.Map;
 import org.apache.kafka.clients.consumer.KafkaConsumer;
 import org.apache.kafka.common.TopicPartition;
 import org.apache.kafka.common.serialization.ByteArrayDeserializer;
-import org.example.ddbkfcon.coordination.LedgerInit;
 
 /** Compares the Kafka topic with a {@link TestWriter} journal: every confirmed change once, in order for each
  * key, with the right images. Exit status 0 means complete, 1 means a contradiction, and 3 means only that

@@ -19,7 +19,7 @@ NAME = 'live-reader'
 TOPIC, WITNESS, OFFSETS = NAME + '-output', NAME + '-witness', NAME + '-offsets'
 STREAM = 'arn:aws:dynamodb:us-east-1:000000000000:table/synthetic/stream/2026-01-01T00:00:00.000'
 SHARDS = ('shardId-00000000000000000001-0000000a', 'shardId-00000000000000000002-0000000b')
-CONNECTOR = 'org.example.ddbkfcon.connector.LiveReaderFixture'
+CONNECTOR = 'io.github.himgang.ddbkfcon.connector.LiveReaderFixture'
 CONFIG = {'name': NAME, 'connector.class': CONNECTOR, 'tasks.max': '2', 'transforms': '',
           'errors.tolerance': 'none', 'exactly.once.support': 'required', 'transaction.boundary': 'poll',
           'stream.arn': STREAM, 'topic': TOPIC, 'witness.topic': WITNESS}
@@ -92,7 +92,7 @@ def check_witnesses(rows, batches):
 
 def stage(root, kafka, work, run, name=NAME, fixture='LiveReaderFixture'):
     plugins = work / 'plugins'
-    build(root, kafka, plugins / name, name=f'org.example.ddbkfcon.connector.{fixture}', jar='live-fixture.jar',
+    build(root, kafka, plugins / name, name=f'io.github.himgang.ddbkfcon.connector.{fixture}', jar='live-fixture.jar',
           sources=[Path(root) / f'tests/connect-eos/{fixture}.java'], link=True, run=run)
     return plugins
 
@@ -109,7 +109,7 @@ def probe_transactions(root, kafka, work, bootstrap, plugin, run):
          str(sources / 'StoredCheckpointProbe.java'), str(sources / 'ShardLedgerProbe.java')])
     for probe, topic in (('StoredCheckpointProbe', 'probe-witness'), ('ShardLedgerProbe', 'probe-ledger')):
         run(['timeout', '-k', '5s', '60s', 'java', '-cp', f'{classes}:{classpath}',
-             'org.example.ddbkfcon.coordination.' + probe, bootstrap, topic])
+             'io.github.himgang.ddbkfcon.coordination.' + probe, bootstrap, topic])
 
 
 def exercise(root, kafka, work, broker, cluster, spawn, run, exited, broker_process, *, precommit=False):

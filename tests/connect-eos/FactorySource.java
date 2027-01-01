@@ -1,13 +1,13 @@
 package fixture;
 
+import io.github.himgang.ddbkfcon.ConnectSourceRecordFactory;
+import io.github.himgang.ddbkfcon.connector.SourcePositionCodec;
 import java.nio.file.*;
 import java.time.Instant;
 import java.util.*;
 import org.apache.kafka.common.config.ConfigDef;
 import org.apache.kafka.connect.connector.Task;
 import org.apache.kafka.connect.source.*;
-import org.example.ddbkfcon.ConnectSourceRecordFactory;
-import org.example.ddbkfcon.connector.SourcePositionCodec;
 import software.amazon.awssdk.services.dynamodb.model.AttributeValue;
 import software.amazon.awssdk.services.dynamodb.model.Record;
 import software.amazon.awssdk.services.dynamodb.model.StreamRecord;

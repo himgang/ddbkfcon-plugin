@@ -43,7 +43,7 @@ The operator copies the ledger ID into the connector config. A missing record, o
 The command takes the properties files the deployment already uses, plus a `ledger.topic` line in the connector file. Create the topics first.
 
 ```
-java -cp "$KAFKA_HOME/libs/*:<plugin directory>/*" org.example.ddbkfcon.coordination.LedgerInit \
+java -cp "$KAFKA_HOME/libs/*:<plugin directory>/*" io.github.himgang.ddbkfcon.coordination.LedgerInit \
   worker.properties connector.properties [--confirm-first-start]
 ```
 
@@ -60,7 +60,7 @@ The connector config also needs a `worker.fingerprint`. Print it on a known-good
 
 ```
 CLASSPATH="<plugin directory>/*" "$KAFKA_HOME/bin/kafka-run-class.sh" \
-  org.example.ddbkfcon.connector.RunningWorker <plugin directory>
+  io.github.himgang.ddbkfcon.connector.RunningWorker <plugin directory>
 ```
 
 It covers the names and contents of the worker's and plugin's JAR files, so it changes with every upgrade.

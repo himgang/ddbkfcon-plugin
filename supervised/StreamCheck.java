@@ -11,8 +11,9 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
-package org.example.ddbkfcon.connector;
+package io.github.himgang.ddbkfcon.connector;
 
+import io.github.himgang.ddbkfcon.connector.StreamsPageDecoder.ShardDescriptor;
 import java.math.BigInteger;
 import java.time.Duration;
 import java.time.Instant;
@@ -20,7 +21,6 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.TreeMap;
-import org.example.ddbkfcon.connector.StreamsPageDecoder.ShardDescriptor;
 import software.amazon.awssdk.services.dynamodb.model.AttributeValue;
 import software.amazon.awssdk.services.dynamodb.model.Record;
 import software.amazon.awssdk.services.dynamodb.model.ShardIteratorType;

@@ -1,5 +1,12 @@
-package org.example.ddbkfcon.connector;
+package io.github.himgang.ddbkfcon.connector;
 
+import io.github.himgang.ddbkfcon.connector.StartingPositionVerifier.*;
+import io.github.himgang.ddbkfcon.coordination.CheckpointReconciler;
+import io.github.himgang.ddbkfcon.coordination.CheckpointRecoveryAdapter;
+import io.github.himgang.ddbkfcon.coordination.FixedSlotOwnershipValidator.*;
+import io.github.himgang.ddbkfcon.coordination.SealedAlphaProfileValidator;
+import io.github.himgang.ddbkfcon.coordination.SealedAlphaProfileValidator.*;
+import io.github.himgang.ddbkfcon.coordination.StoredCheckpointReader;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -22,13 +29,6 @@ import org.apache.kafka.connect.source.ExactlyOnceSupport;
 import org.apache.kafka.connect.source.SourceConnector;
 import org.apache.kafka.connect.source.SourceRecord;
 import org.apache.kafka.connect.source.SourceTask;
-import org.example.ddbkfcon.connector.StartingPositionVerifier.*;
-import org.example.ddbkfcon.coordination.CheckpointReconciler;
-import org.example.ddbkfcon.coordination.CheckpointRecoveryAdapter;
-import org.example.ddbkfcon.coordination.FixedSlotOwnershipValidator.*;
-import org.example.ddbkfcon.coordination.SealedAlphaProfileValidator;
-import org.example.ddbkfcon.coordination.SealedAlphaProfileValidator.*;
-import org.example.ddbkfcon.coordination.StoredCheckpointReader;
 import software.amazon.awssdk.services.dynamodb.model.*;
 import software.amazon.awssdk.services.dynamodb.model.Record;
 import software.amazon.awssdk.services.dynamodb.streams.DynamoDbStreamsClient;

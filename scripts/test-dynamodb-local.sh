@@ -38,13 +38,13 @@ try:
   except OSError: time.sleep(.2)
  else: raise RuntimeError('Emulator startup timeout')
  E.update(DDB_ISOLATED_TEST='yes',DDB_ORIGINAL_NS=E['ORIGINAL_NS'],DDB_TEST_PORT=str(port),AWS_EC2_METADATA_DISABLED='true',AWS_ACCESS_KEY_ID='fake',AWS_SECRET_ACCESS_KEY='fake',AWS_REGION='us-east-1')
- report=Path(E['ROOT'])/'ddbkfcon-connector/target/surefire-reports/TEST-org.example.ddbkfcon.DynamoLocalStreamIT.xml'
+ report=Path(E['ROOT'])/'ddbkfcon-connector/target/surefire-reports/TEST-io.github.himgang.ddbkfcon.DynamoLocalStreamIT.xml'
  report.unlink(missing_ok=True)
  subprocess.run([E['MAVEN_HOME']+'/bin/mvn','-o','-Duser.home='+E['HOME'],'-Dmaven.repo.local='+E['HOME']+'/.m2/repository','-Dtest=DynamoLocalStreamIT','-Dsurefire.failIfNoSpecifiedTests=false','test'],cwd=E['ROOT'],check=True)
  r=ET.parse(report).getroot()
  cases=r.findall('testcase')
  if (r.get('tests') != '1' or any(r.get(k) != '0' for k in ('failures','errors','skipped'))
-     or len(cases) != 1 or cases[0].get('classname') != 'org.example.ddbkfcon.DynamoLocalStreamIT'
+     or len(cases) != 1 or cases[0].get('classname') != 'io.github.himgang.ddbkfcon.DynamoLocalStreamIT'
      or cases[0].get('name') != 'localStreamToConnectJson'
      or any(cases[0].find(k) is not None for k in ('failure','error','skipped'))):
   raise RuntimeError('Integration report does not contain exactly the expected passing test')

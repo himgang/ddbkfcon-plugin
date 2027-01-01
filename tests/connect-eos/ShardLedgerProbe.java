@@ -1,8 +1,10 @@
-package org.example.ddbkfcon.coordination;
+package io.github.himgang.ddbkfcon.coordination;
 
-import static org.example.ddbkfcon.coordination.ShardLedger.advance;
-import static org.example.ddbkfcon.coordination.ShardLedger.plan;
+import static io.github.himgang.ddbkfcon.coordination.ShardLedger.advance;
+import static io.github.himgang.ddbkfcon.coordination.ShardLedger.plan;
 
+import io.github.himgang.ddbkfcon.coordination.CheckpointWireCodec.*;
+import io.github.himgang.ddbkfcon.coordination.ShardLedger.*;
 import java.io.ByteArrayOutputStream;
 import java.io.PrintStream;
 import java.nio.file.Files;
@@ -20,8 +22,6 @@ import org.apache.kafka.clients.producer.KafkaProducer;
 import org.apache.kafka.clients.producer.ProducerRecord;
 import org.apache.kafka.common.config.ConfigResource;
 import org.apache.kafka.common.serialization.ByteArraySerializer;
-import org.example.ddbkfcon.coordination.CheckpointWireCodec.*;
-import org.example.ddbkfcon.coordination.ShardLedger.*;
 
 /** Disposable-broker check that competing ledger writers cannot overwrite each other from stale reads. */
 public final class ShardLedgerProbe {
