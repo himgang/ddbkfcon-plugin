@@ -57,6 +57,15 @@ CONNECT_AT_LEAST_ONCE_EOS_WORKER_ONLY=1 bash scripts/test-connect-eos.sh --docke
 
 Each change must be delivered at least once, and first delivered in order, with children after parents. The run kills a worker before any offset is saved, freezes and replaces one during a read and then wakes it, and crashes one while it plans a child. The connector must then refuse to read after a day offline, and refuse to start once its offsets are deleted. With exactly-once off, Connect must also refuse a connector that requires it.
 
+## On three brokers
+
+```sh
+CONNECT_THREE_BROKERS_ONLY=1 bash scripts/test-connect-eos.sh --docker
+CONNECT_THREE_BROKERS_AT_LEAST_ONCE_ONLY=1 bash scripts/test-connect-eos.sh --docker
+```
+
+The supervised plugin and the AWS test writer run against `scripts/fake_dynamodb.py`, on three brokers with three replicas of every topic and `min.insync.replicas=2`. While changes flow, each broker is killed and replaced in turn, so every partition loses its leader, and changes must keep arriving without it. Then two brokers are killed at once for 15 seconds, so Kafka refuses writes. The connector must never fail or need a restart, and the output must match the writer's journal. All three brokers share one machine and disk, so this does not cover a slow or divided network.
+
 ## Limits
 
 - In the first two cases, source data, worker pins, ownership, freshness and retention evidence are synthetic. The supervised plugin case installs the real [supervised plugin](../../docs/supervised-aws-test.md) in a worker without a network. The rollover and frozen worker cases run the same startup with an in-memory stream. The frozen worker case stops a whole worker during a read, lets another finish the shard, then wakes the first. The head attestation is built from the observations it approves, so it is not evidence of a trustworthy authority.

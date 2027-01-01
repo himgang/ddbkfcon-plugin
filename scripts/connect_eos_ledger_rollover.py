@@ -114,11 +114,11 @@ scheduled.rebalance.max.delay.ms=2000
                            approved={**CONFIGURED, 'internal.kafka.bootstrap.servers': bootstrap})
 
 
-def deploy_supervised(kafka, work, bootstrap, plugins, stream, run, *, exactly_once=True):
+def deploy_supervised(kafka, work, bootstrap, plugins, stream, run, *, exactly_once=True, extra=None):
     """docs/supervised-aws-test.md: an ordinary worker, and the approval file beside the plugin."""
     deployed = deploy_configured(kafka, work, bootstrap, plugins, run, exactly_once=exactly_once)
     deployed.approved |= {'connector.class': SUPERVISED, 'stream.arn': stream,
-                          'exactly.once.support': 'required' if exactly_once else 'requested'}
+                          'exactly.once.support': 'required' if exactly_once else 'requested', **(extra or {})}
     deployed.approval = plugins / NAME / 'supervised.properties'
     deployed.approval.write_text(''.join(f'{key}={value}\n' for key, value in deployed.approved.items()))
     return deployed

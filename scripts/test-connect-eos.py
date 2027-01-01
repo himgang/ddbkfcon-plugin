@@ -218,6 +218,11 @@ auto.create.topics.enable=false
                 from connect_eos_shared_cluster import exercise
                 exercise(root, kafka, work, broker, cluster, spawn, run, exited, child, exactly_once=exactly_once)
                 raise SystemExit(0)
+        for mode, exactly_once in (('CONNECT_THREE_BROKERS_ONLY', True), ('CONNECT_THREE_BROKERS_AT_LEAST_ONCE_ONLY', False)):
+            if os.environ.get(mode) == '1':
+                from connect_eos_three_brokers import exercise
+                exercise(root, kafka, work, cluster, spawn, run, exited, child, exactly_once=exactly_once)
+                raise SystemExit(0)
         if frozen and configured:
             raise SystemExit('Select one ledger case')
         if frozen or configured:
