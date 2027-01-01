@@ -44,7 +44,8 @@ public final class LedgerRolloverFixture extends SupervisedSource {
             NAME, STREAM, 2, NAME + "-output", NAME + "-offsets", NAME + "-witness", NAME + "-ledger");
     /** Started from its configuration alone, with no init command or approval file. */
     private static final LedgerDeployment.Settings CONFIGURED = new LedgerDeployment.Settings(NAME, STREAM, 2,
-            NAME + "-output", null, NAME + "-ddbkfcon-witness", NAME + "-ddbkfcon-ledger", "0");
+            NAME + "-output", null, NAME + "-ddbkfcon-witness", NAME + "-ddbkfcon-ledger",
+            Integer.toString(LedgerDeployment.MAX_MESSAGE_BYTES));
     private static final Duration TIMEOUT = Duration.ofSeconds(30);
     private static final Instant CREATED = System.getenv("DDBKFCON_LIVE_CREATED") == null ? null
             : Instant.ofEpochMilli(Long.parseLong(System.getenv("DDBKFCON_LIVE_CREATED")));
