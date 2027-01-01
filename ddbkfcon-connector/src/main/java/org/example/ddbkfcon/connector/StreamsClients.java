@@ -13,10 +13,13 @@
  */
 package org.example.ddbkfcon.connector;
 
+import java.io.IOException;
 import java.net.URI;
 import java.time.Duration;
+import software.amazon.awssdk.auth.credentials.AwsCredentials;
 import software.amazon.awssdk.auth.credentials.AwsCredentialsProvider;
 import software.amazon.awssdk.auth.credentials.DefaultCredentialsProvider;
+import software.amazon.awssdk.core.exception.SdkClientException;
 import software.amazon.awssdk.http.apache5.Apache5HttpClient;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.dynamodb.streams.DynamoDbStreamsClient;
@@ -39,11 +42,33 @@ public final class StreamsClients {
                                         Duration attemptTimeout, Duration callTimeout) {
         // Named explicitly: a plugin class loader may see several HTTP clients, or another plugin's.
         var builder = DynamoDbStreamsClient.builder().region(Region.of(region(streamArn)))
-                .credentialsProvider(credentials)
+                .credentialsProvider(new Renewing(credentials))
                 .httpClientBuilder(Apache5HttpClient.builder().connectionTimeout(Duration.ofSeconds(5)))
                 .overrideConfiguration(config -> config.apiCallAttemptTimeout(attemptTimeout)
                         .apiCallTimeout(callTimeout).retryStrategy(retry -> retry.maxAttempts(3)));
         return (endpoint == null ? builder : builder.endpointOverride(endpoint)).build();
+    }
+
+    /** Temporary credentials are renewed over the network, and providers report a failure in their own ways. Once
+     * they have worked, a failure is most likely an outage, so it is reported as one and the read is repeated. */
+    private static final class Renewing implements AwsCredentialsProvider {
+        private final AwsCredentialsProvider credentials;
+        private volatile boolean worked;
+
+        private Renewing(AwsCredentialsProvider credentials) {
+            this.credentials = credentials;
+        }
+
+        @Override public AwsCredentials resolveCredentials() {
+            try {
+                var resolved = credentials.resolveCredentials();
+                worked = true;
+                return resolved;
+            } catch (RuntimeException failure) {
+                throw worked ? SdkClientException.create("Could not renew the AWS credentials", new IOException(failure))
+                        : SdkClientException.create("Could not load AWS credentials", failure);
+            }
+        }
     }
 
     /** Throws unless this is a DynamoDB stream ARN: arn:partition:dynamodb:region:account:table/name/stream/label. */

@@ -16,6 +16,7 @@ package org.example.ddbkfcon.connector;
 import static org.testng.Assert.*;
 
 import com.sun.net.httpserver.HttpServer;
+import java.io.IOException;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.URI;
@@ -24,8 +25,10 @@ import java.time.Duration;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicBoolean;
 import org.testng.annotations.Test;
 import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
+import software.amazon.awssdk.auth.credentials.AwsCredentialsProvider;
 import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
 import software.amazon.awssdk.core.exception.SdkClientException;
 import software.amazon.awssdk.services.dynamodb.model.LimitExceededException;
@@ -77,5 +80,39 @@ public class StreamsClientsTest {
             threads.shutdownNow();
         }
         assertTrue(authorizations.stream().allMatch(header -> header.contains("/eu-west-1/dynamodb/")), authorizations.toString());
+    }
+
+    @Test
+    public void aFailedRenewalIsAnOutageButMissingCredentialsAreNot() throws Exception {
+        var server = HttpServer.create(new InetSocketAddress(InetAddress.getByName("127.0.0.1"), 0), 0);
+        server.createContext("/", exchange -> {
+            exchange.getRequestBody().readAllBytes();
+            byte[] body = "{\"Records\":[],\"NextShardIterator\":\"next\"}".getBytes(StandardCharsets.UTF_8);
+            exchange.getResponseHeaders().set("Content-Type", "application/x-amz-json-1.0");
+            exchange.sendResponseHeaders(200, body.length);
+            try (var out = exchange.getResponseBody()) { out.write(body); }
+        });
+        server.start();
+        var endpoint = URI.create("http://127.0.0.1:" + server.getAddress().getPort());
+        // What the SDK's provider for credential_process throws.
+        var available = new AtomicBoolean();
+        AwsCredentialsProvider credentials = () -> {
+            if (!available.get()) throw new IllegalStateException("Failed to refresh process-based credentials.");
+            return AwsBasicCredentials.create("fake", "fake");
+        };
+        try (var client = StreamsClients.create(ARN, endpoint, credentials, StreamsClients.ATTEMPT_TIMEOUT,
+                StreamsClients.CALL_TIMEOUT)) {
+            var missing = expectThrows(SdkClientException.class, () -> client.getRecords(r -> r.shardIterator("i")));
+            assertFalse(missing.getCause() instanceof IOException);
+            available.set(true);
+            client.getRecords(r -> r.shardIterator("i"));
+            available.set(false);
+            var outage = expectThrows(SdkClientException.class, () -> client.getRecords(r -> r.shardIterator("i")));
+            assertTrue(outage.getCause() instanceof IOException);
+            available.set(true);
+            assertEquals(client.getRecords(r -> r.shardIterator("i")).nextShardIterator(), "next");
+        } finally {
+            server.stop(0);
+        }
     }
 }
